@@ -60,7 +60,7 @@ bash deploy/backup.sh           # 备份库与配置，保留 14 份
 脚本里的 `HARBOR_HOST` 默认是 `root@YOUR_SERVER_IP`，先改掉或用环境变量覆盖：
 
 ```bash
-export HARBOR_HOST=root@1.2.3.4
+export HARBOR_HOST=root@192.0.2.1
 ```
 
 直接监听 `0.0.0.0:1321`，可用 `http://<服务器IP>:1321` 访问；要走域名再单独加 nginx server 块。

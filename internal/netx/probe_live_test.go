@@ -14,9 +14,8 @@ func TestProbeRegion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	ip, err := Probe(ctx, p)
+	_, err := Probe(ctx, p)
 	if err != nil {
-		t.Fatalf("probe: %v", err)
+		t.Fatalf("probe: %T", err)
 	}
-	t.Logf("出口 IP %s (%s)", ip, p[len(p)-30:])
 }

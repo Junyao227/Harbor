@@ -248,7 +248,8 @@ label.f {
 }
 
 input,
-select {
+select,
+textarea {
   width: 100%;
   padding: 9px 11px;
   background: #14161a;
@@ -258,12 +259,20 @@ select {
   font: inherit;
 }
 
-input::placeholder {
+textarea {
+  padding: 10px 12px;
+  font: 12.5px/1.6 var(--mono);
+  resize: vertical;
+}
+
+input::placeholder,
+textarea::placeholder {
   color: var(--dim);
 }
 
 input:focus,
-select:focus {
+select:focus,
+textarea:focus {
   outline: none;
   border-color: var(--accent);
 }
@@ -372,6 +381,29 @@ button {
   color: var(--accent);
 }
 
+.btn-danger {
+  background: #ff6b6b24;
+  color: var(--danger);
+  border-color: #ff6b6b59;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #ff6b6b38;
+}
+
+.btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-danger-text {
+  color: var(--danger);
+}
+
+.btn-danger-text:hover:not(:disabled) {
+  color: #ff8a8a;
+}
+
 .row {
   display: flex;
   gap: 10px;
@@ -412,6 +444,10 @@ button {
   color: var(--danger);
 }
 
+.stat.warn b {
+  color: var(--warn);
+}
+
 .log {
   background: #111316;
   border: 1px solid var(--line);
@@ -439,6 +475,10 @@ button {
   word-break: break-all;
 }
 
+.table-wrap {
+  overflow-x: auto;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -463,6 +503,21 @@ td {
 td.mono {
   font-family: var(--mono);
   font-size: 12px;
+}
+
+td .tag,
+.col-price,
+.col-region,
+.col-actions {
+  white-space: nowrap;
+}
+
+.col-price {
+  min-width: 132px;
+}
+
+.col-region {
+  width: 46px;
 }
 
 a.cp {
@@ -492,6 +547,11 @@ a.cp:hover {
 .tag.bad {
   background: rgba(255, 107, 107, 0.14);
   color: var(--danger);
+}
+
+.tag.warn {
+  background: #ffc46b24;
+  color: var(--warn);
 }
 
 .tag.run {
@@ -631,6 +691,7 @@ a.cp:hover {
 
 /* 表格用的小号多选开关 */
 .sw {
+  position: relative;
   display: inline-flex;
   cursor: pointer;
 }
