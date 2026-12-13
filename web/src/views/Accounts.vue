@@ -285,66 +285,68 @@ onMounted(() => {
   </div>
 
   <div class="card">
-    <table>
-      <thead>
-        <tr>
-          <th style="width: 36px"><label class="sw"><input type="checkbox" :checked="allPicked" @change="toggleAll" /><span class="t2"></span></label></th>
-          <th>{{ t('acc.col.email') }}</th>
-          <th>{{ t('acc.col.password') }}</th>
-          <th v-if="kind === 'mfa'">{{ t('acc.col.secret') }}</th>
-          <th v-if="kind === 'mfa'">{{ t('acc.col.code') }}</th>
-          <th>{{ t('acc.col.region') }}</th>
-          <th>{{ t('acc.col.price') }}</th>
-          <th>{{ t('acc.col.session') }}</th>
-          <th>{{ t('acc.col.state') }}</th>
-          <th style="width: 78px">{{ t('acc.col.actions') }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="r in rows" :key="r.id">
-          <td><label class="sw"><input type="checkbox" :checked="picked.has(r.id)" @change="toggle(r.id)" /><span class="t2"></span></label></td>
-          <td class="mono">
-            <a href="#" class="cp" @click.prevent="copy(r.email, 'acc.copiedEmail')">{{ r.email }}</a>
-          </td>
-          <td class="mono">
-            <a v-if="r.password" href="#" class="cp" @click.prevent="copy(r.password, 'acc.copiedPassword')">
-              {{ r.password }}
-            </a>
-            <span v-else>—</span>
-          </td>
-          <td v-if="kind === 'mfa'" class="mono">
-            <a v-if="r.secret" href="#" class="cp" @click.prevent="copy(r.secret, 'acc.copiedSecret')">
-              {{ r.secret }}
-            </a>
-            <span v-else>—</span>
-          </td>
-          <td v-if="kind === 'mfa'">
-            <button v-if="r.secret" class="btn-plain" style="padding: 4px 10px; font-size: 12px" @click="copyCode(r)">
-              {{ t('acc.getCode') }}
-            </button>
-            <span v-else class="muted">—</span>
-          </td>
-          <td class="mono">{{ r.price_country || '—' }}</td>
-          <td class="mono">
-            <span v-if="r.price_at">{{ priceText(r) }}</span>
-            <span v-else class="muted">{{ t('acc.priceNone') }}</span>
-          </td>
-          <td>
-            <span v-if="r.session_at" class="tag ok">{{ t('acc.sessionOk') }}</span>
-            <span v-else class="muted">{{ t('acc.sessionNone') }}</span>
-          </td>
-          <td>
-            <span class="tag" :class="{ ok: r.mfa_state === 'ok', bad: r.mfa_state === 'fail' }">
-              {{ r.mfa_state === 'ok' ? t('acc.state.bound') : r.mfa_state === 'fail' ? t('acc.state.fail') : r.mfa_state }}
-            </span>
-          </td>
-          <td>
-            <button class="btn-ghost" style="padding: 4px 6px; font-size: 12px" @click="copyAll(r)">{{ t('acc.copyRow') }}</button>
-          </td>
-        </tr>
-        <tr v-if="!rows.length"><td colspan="10" class="empty">{{ t('acc.emptyPage') }}</td></tr>
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 36px"><label class="sw"><input type="checkbox" :checked="allPicked" @change="toggleAll" /><span class="t2"></span></label></th>
+            <th>{{ t('acc.col.email') }}</th>
+            <th>{{ t('acc.col.password') }}</th>
+            <th v-if="kind === 'mfa'">{{ t('acc.col.secret') }}</th>
+            <th v-if="kind === 'mfa'">{{ t('acc.col.code') }}</th>
+            <th class="col-region">{{ t('acc.col.region') }}</th>
+            <th class="col-price">{{ t('acc.col.price') }}</th>
+            <th>{{ t('acc.col.session') }}</th>
+            <th>{{ t('acc.col.state') }}</th>
+            <th class="col-actions">{{ t('acc.col.actions') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in rows" :key="r.id">
+            <td><label class="sw"><input type="checkbox" :checked="picked.has(r.id)" @change="toggle(r.id)" /><span class="t2"></span></label></td>
+            <td class="mono">
+              <a href="#" class="cp" @click.prevent="copy(r.email, 'acc.copiedEmail')">{{ r.email }}</a>
+            </td>
+            <td class="mono">
+              <a v-if="r.password" href="#" class="cp" @click.prevent="copy(r.password, 'acc.copiedPassword')">
+                {{ r.password }}
+              </a>
+              <span v-else>—</span>
+            </td>
+            <td v-if="kind === 'mfa'" class="mono">
+              <a v-if="r.secret" href="#" class="cp" @click.prevent="copy(r.secret, 'acc.copiedSecret')">
+                {{ r.secret }}
+              </a>
+              <span v-else>—</span>
+            </td>
+            <td v-if="kind === 'mfa'">
+              <button v-if="r.secret" class="btn-plain" style="padding: 4px 10px; font-size: 12px" @click="copyCode(r)">
+                {{ t('acc.getCode') }}
+              </button>
+              <span v-else class="muted">—</span>
+            </td>
+            <td class="mono col-region">{{ r.price_country || '—' }}</td>
+            <td class="mono col-price">
+              <span v-if="r.price_at">{{ priceText(r) }}</span>
+              <span v-else class="muted">{{ t('acc.priceNone') }}</span>
+            </td>
+            <td>
+              <span v-if="r.session_at" class="tag ok">{{ t('acc.sessionOk') }}</span>
+              <span v-else class="muted">{{ t('acc.sessionNone') }}</span>
+            </td>
+            <td>
+              <span class="tag" :class="{ ok: r.mfa_state === 'ok', bad: r.mfa_state === 'fail' }">
+                {{ r.mfa_state === 'ok' ? t('acc.state.bound') : r.mfa_state === 'fail' ? t('acc.state.fail') : r.mfa_state }}
+              </span>
+            </td>
+            <td class="col-actions">
+              <button class="btn-ghost" style="padding: 4px 6px; font-size: 12px" @click="copyAll(r)">{{ t('acc.copyRow') }}</button>
+            </td>
+          </tr>
+          <tr v-if="!rows.length"><td colspan="10" class="empty">{{ t('acc.emptyPage') }}</td></tr>
+        </tbody>
+      </table>
+    </div>
 
     <div class="pager">
       <span>{{ tf('acc.pageInfo', { total, page, pages }) }}</span>

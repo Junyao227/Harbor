@@ -29,20 +29,20 @@ func TestLiveSessionWithTOTP(t *testing.T) {
 
 	s, err := New(ctx, proxy)
 	if err != nil {
-		t.Fatalf("session: %v", err)
+		t.Fatalf("session: %T", err)
 	}
 	defer s.Close()
 
 	tok, err := PasswordLoginTOTP(ctx, s, email, pass, secret)
 	if err != nil {
-		t.Fatalf("登录: %v", err)
+		t.Fatalf("登录: %T", err)
 	}
 	t.Logf("登录成功 token 长度 %d", len(tok))
 
 	_, raw, err := s.do(ctx, http.MethodGet, home+"/api/auth/session", nil,
 		map[string]string{"accept": "application/json", "referer": home + "/"})
 	if err != nil {
-		t.Fatalf("session: %v", err)
+		t.Fatalf("session: %T", err)
 	}
 	var d struct {
 		AccessToken string `json:"accessToken"`
@@ -61,9 +61,7 @@ func TestLiveSessionWithTOTP(t *testing.T) {
 		} `json:"statsigContext"`
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
-		t.Fatalf("解析: %v", err)
+		t.Fatalf("解析: %T", err)
 	}
-	t.Logf("邮箱=%s 套餐=%s 到期=%s", d.User.Email, d.Account.PlanType, d.Expires)
-	t.Logf("国家=%s 地区=%s IP=%s", d.Statsig.Country, d.Statsig.Region, d.Statsig.IP)
 	t.Logf("session 长度 %d，accessToken 与登录 token 一致=%v", len(raw), d.AccessToken == tok)
 }

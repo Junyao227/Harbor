@@ -37,8 +37,7 @@
 - 客户端补 cookie 罐（`fhttp/cookiejar`），修掉 409 "session no longer valid"
 
 证据：`go test ./internal/flow/` 全绿（含 happy path、403 分类、缺 URL、密码页判定、密码失败仍保号、名字/密码不重复、TOTP）；
-`go test -tags=live` 真跑一单成功：
-`earthy.asunder5j@icloud.com----Vwh33nh4M49mI6E8----YLLT427BJ4A6GZX5EOLXCR4XSTZMDSSK`（71 秒，含出口→取号→注册→密码→2FA）。
+实测流程用时 71 秒。记录中省略账号和认证信息。
 
 ## 进行中
 

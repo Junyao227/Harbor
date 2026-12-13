@@ -34,14 +34,13 @@ func TestLiveNewAccountPromo(t *testing.T) {
 	mb := mailbox.New(key, "icloud.com", "")
 	email, order, err := mb.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("取号: %v", err)
+		t.Fatalf("取号: %T", err)
 	}
 	defer mb.Status(ctx, order, 3)
-	t.Logf("邮箱 %s", email)
 
 	s, err := New(ctx, proxy)
 	if err != nil {
-		t.Fatalf("session: %v", err)
+		t.Fatalf("session: %T", err)
 	}
 	defer s.Close()
 
@@ -54,7 +53,7 @@ func TestLiveNewAccountPromo(t *testing.T) {
 	}
 	res, err := Register(ctx, s, d, Request{Email: email, OrderID: order})
 	if err != nil {
-		t.Fatalf("注册: %v", err)
+		t.Fatalf("注册: %T", err)
 	}
 	t.Logf("注册成功 token 长度 %d", len(res.Token))
 
@@ -62,9 +61,8 @@ func TestLiveNewAccountPromo(t *testing.T) {
 	_, sess, err := s.do(ctx, http.MethodGet, home+"/api/auth/session", nil,
 		map[string]string{"accept": "application/json", "referer": home + "/"})
 	if err != nil {
-		t.Fatalf("session: %v", err)
+		t.Fatalf("session: %T", err)
 	}
-	_ = os.WriteFile("_newsession.json", sess, 0o644)
 	t.Logf("session 长度 %d", len(sess))
 
 	// 2) 同一会话下取该国定价
@@ -72,7 +70,7 @@ func TestLiveNewAccountPromo(t *testing.T) {
 		"https://chatgpt.com/backend-api/checkout_pricing_config/configs/"+cc, nil,
 		map[string]string{"accept": "*/*", "oai-language": "zh-CN", "oai-device-id": s.Device})
 	if err != nil {
-		t.Fatalf("pricing: %v", err)
+		t.Fatalf("pricing: %T", err)
 	}
 	t.Logf("定价 HTTP %d", resp.StatusCode)
 
@@ -87,9 +85,9 @@ func TestLiveNewAccountPromo(t *testing.T) {
 		} `json:"currency_config"`
 	}
 	if err := json.Unmarshal(price, &w); err != nil {
-		t.Fatalf("parse: %v", err)
+		t.Fatalf("parse: %T", err)
 	}
-	t.Logf("账号 %s 国家=%s 货币=%s", email, w.Country, w.CC.SymbolCode)
+	t.Logf("国家=%s 货币=%s", w.Country, w.CC.SymbolCode)
 	for k, v := range w.CC.Promos {
 		t.Logf("  promo %s enabled=%v amount=%v", k, v.Enabled, v.Amount)
 	}

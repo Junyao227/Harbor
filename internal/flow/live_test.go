@@ -24,24 +24,22 @@ func TestLiveRegister(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
-	marker := netx.NewMarker(func(s string) { t.Log(s) })
+	marker := netx.NewMarker(func(string) {})
 	exit, err := marker.Acquire(ctx, proxy)
 	if err != nil {
-		t.Fatalf("拿出口: %v", err)
+		t.Fatalf("拿出口: %T", err)
 	}
-	t.Logf("出口 %s", exit.IP)
 
 	mb := mailbox.New(key, "icloud.com", "")
 	email, order, err := mb.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("取号: %v", err)
+		t.Fatalf("取号: %T", err)
 	}
-	t.Logf("邮箱 %s", email)
 	defer mb.Status(ctx, order, 3)
 
 	s, err := New(ctx, exit.Proxy)
 	if err != nil {
-		t.Fatalf("建会话: %v", err)
+		t.Fatalf("建会话: %T", err)
 	}
 	defer s.Close()
 
@@ -55,7 +53,7 @@ func TestLiveRegister(t *testing.T) {
 
 	res, err := Register(ctx, s, d, Request{Email: email, OrderID: order, SetPassword: true, EnableMFA: true})
 	if err != nil {
-		t.Fatalf("注册失败: %v", err)
+		t.Fatalf("注册失败: %T", err)
 	}
 	if res.Email != email {
 		t.Fatalf("邮箱不一致")
@@ -69,5 +67,4 @@ func TestLiveRegister(t *testing.T) {
 	if res.Secret == "" {
 		t.Fatal("双因子未绑定")
 	}
-	t.Logf("成功 %s----%s----%s", res.Email, res.Password, res.Secret)
 }

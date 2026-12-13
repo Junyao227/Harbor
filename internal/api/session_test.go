@@ -3,11 +3,11 @@ package api
 import "testing"
 
 const sessionFixture = `{
-  "accessToken":"eyJhbGciOiJSUzI1NiIs.abc.def",
+  "accessToken":"example-token",
   "expires":"2027-02-12T23:58:45.409Z",
   "account":{"id":"b9829606","planType":"free","structure":"personal"},
-  "user":{"id":"user-1","email":"a@b.com","name":"zoe"},
-  "statsigContext":{"country":"ID","region":"Jakarta","ip":"103.121.169.200","deviceId":"dev-1"}
+  "user":{"id":"user-1","email":"demo@example.com","name":"Demo User"},
+  "statsigContext":{"country":"ID","region":"Jakarta","ip":"192.0.2.42","deviceId":"dev-1"}
 }`
 
 func TestParseSession(t *testing.T) {
@@ -18,7 +18,7 @@ func TestParseSession(t *testing.T) {
 	if s.Plan != "free" || s.Country != "ID" || s.Region != "Jakarta" {
 		t.Fatalf("bad summary: %+v", s)
 	}
-	if s.IP != "103.121.169.200" || s.DeviceID != "dev-1" || s.Email != "a@b.com" {
+	if s.IP != "192.0.2.42" || s.DeviceID != "dev-1" || s.Email != "demo@example.com" {
 		t.Fatalf("bad meta: %+v", s)
 	}
 	if s.Expires != "2027-02-12T23:58:45.409Z" {

@@ -32,13 +32,13 @@ func TestLiveSessionPromo(t *testing.T) {
 
 	s, err := New(ctx, proxy)
 	if err != nil {
-		t.Fatalf("session: %v", err)
+		t.Fatalf("session: %T", err)
 	}
 	defer s.Close()
 
 	tok, err := PasswordLogin(ctx, s, email, pass)
 	if err != nil {
-		t.Fatalf("login: %v", err)
+		t.Fatalf("login: %T", err)
 	}
 	t.Logf("登录成功，token 长度 %d", len(tok))
 
@@ -46,10 +46,9 @@ func TestLiveSessionPromo(t *testing.T) {
 	_, raw, err := s.do(ctx, http.MethodGet, home+"/api/auth/session", nil,
 		map[string]string{"accept": "application/json", "referer": home + "/"})
 	if err != nil {
-		t.Fatalf("session: %v", err)
+		t.Fatalf("session: %T", err)
 	}
-	t.Logf("/api/auth/session 长度 %d：%s", len(raw), snippet(raw))
-	_ = os.WriteFile("_session.json", raw, 0o644)
+	t.Logf("session 长度 %d", len(raw))
 
 	// 2) 带 cookie 取该国定价
 	resp, price, err := s.do(ctx, http.MethodGet,
@@ -57,7 +56,7 @@ func TestLiveSessionPromo(t *testing.T) {
 		map[string]string{"accept": "*/*", "oai-language": "zh-CN",
 			"oai-device-id": s.Device})
 	if err != nil {
-		t.Fatalf("pricing: %v", err)
+		t.Fatalf("pricing: %T", err)
 	}
 	t.Logf("定价 HTTP %d 长度 %d", resp.StatusCode, len(price))
 
@@ -72,7 +71,7 @@ func TestLiveSessionPromo(t *testing.T) {
 		} `json:"currency_config"`
 	}
 	if err := json.Unmarshal(price, &w); err != nil {
-		t.Fatalf("parse: %v", err)
+		t.Fatalf("parse: %T", err)
 	}
 	t.Logf("国家=%s 货币=%s", w.Country, w.CC.SymbolCode)
 	for k, v := range w.CC.Promos {

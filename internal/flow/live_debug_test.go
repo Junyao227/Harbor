@@ -25,38 +25,37 @@ func TestLiveDebug(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	m := netx.NewMarker(func(s string) { t.Log(s) })
+	m := netx.NewMarker(func(string) {})
 	exit, err := m.Acquire(ctx, proxy)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("请求失败 (%T)", err)
 	}
 	mb := mailbox.New(key, "icloud.com", "")
 	email, order, err := mb.Acquire(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("请求失败 (%T)", err)
 	}
 	defer mb.Status(ctx, order, 3)
-	t.Logf("email=%s", email)
 
 	s, _ := New(ctx, exit.Proxy)
 	defer s.Close()
 
 	if err := s.Bootstrap(ctx, email); err != nil {
-		t.Fatalf("bootstrap: %v", err)
+		t.Fatalf("bootstrap: %T", err)
 	}
 	t.Log("bootstrap ok")
 	dumpCookies(t, s)
 
 	h, err := s.authHdr(ctx, "email_otp_send", authBase+"/email-verification", nil)
 	if err != nil {
-		t.Fatalf("guard: %v", err)
+		t.Fatalf("guard: %T", err)
 	}
-	resp, raw, err := s.do(ctx, http.MethodPost,
+	resp, _, err := s.do(ctx, http.MethodPost,
 		authBase+"/api/accounts/passwordless/send-otp", strings.NewReader("{}"), h)
 	if err != nil {
-		t.Fatalf("post: %v", err)
+		t.Fatalf("post: %T", err)
 	}
-	t.Logf("send-otp status=%d body=%s", resp.StatusCode, snippet(raw))
+	t.Logf("HTTP %d", resp.StatusCode)
 	dumpCookies(t, s)
 }
 
@@ -77,6 +76,6 @@ func dumpCookies(t *testing.T, s *Session) {
 		for _, c := range cl.GetCookies(u) {
 			names = append(names, c.Name)
 		}
-		t.Logf("cookies for %s: %v", host, names)
+		t.Logf("cookie count=%d", len(names))
 	}
 }
