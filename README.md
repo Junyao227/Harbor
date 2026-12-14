@@ -245,3 +245,12 @@ python3 -m py_compile sidecar/oauth_api.py
 - 取码超时（240s）自动退号不占余额；出口遇 `403 / 429` 自动换 `sid` 重试。
 - 请勿将包含真实密钥、代理账密或账号数据的 `data/harbor.db`、`data/config.toml.json` 提交到任何公开仓库。
 - 版本规范与发布流程见 [CONTRIBUTING.md](CONTRIBUTING.md)，更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 🤝 Contributors
+
+| Contributor | Role |
+| --- | --- |
+| [@chixiaotao-Exm](https://github.com/chixiaotao-Exm) | Creator & Maintainer |
+| **Antigravity** (Google DeepMind) | AI Co-Author · Pure-HTTP OAuth Login, Relogin Sidecar, sub2api/CPA Export & Multi-threading |
