@@ -1201,6 +1201,18 @@ def _rank_workspaces(workspaces, exclude_ids=None):
     return orgs_good + others_good + personal_good, bad_fallback
 
 
+def _clean_exc_msg(e):
+    s = str(e or "")
+    s = re.sub(r"\.\.?\s*See https://curl\.se/libcurl/c/libcurl-errors\.html[^\n]*", "", s).strip()
+    if "curl: (97)" in s or "rejected by the SOCKS5 server" in s:
+        return "代理认证失败 (SOCKS5 拒绝，请检查代理账密或流量余额)"
+    if "curl: (7)" in s or "Failed to connect" in s:
+        return "无法连接代理服务器 (curl 7)"
+    if "curl: (28)" in s or "timed out" in s.lower():
+        return "代理或目标请求超时 (curl 28)"
+    return s[:160]
+
+
 def protocol_oauth_login(auth_url, email, password, totp_secret="", proxy_url="", exclude_ws_ids=None):
     """Pure-HTTP protocol login to auth.openai.com using curl_cffi (no Playwright)."""
     s = cf_requests.Session(impersonate=IMPERSONATE)
@@ -1453,7 +1465,7 @@ def protocol_oauth_login(auth_url, email, password, totp_secret="", proxy_url=""
 
         return {"ok": False, "stage": stage, "error": "重定向次数超限，未获取到回调链接"}
     except Exception as e:
-        return {"ok": False, "stage": stage, "error": f"协议登录异常 ({stage}): {e}"}
+        return {"ok": False, "stage": stage, "error": f"协议登录异常 ({stage}): {_clean_exc_msg(e)}"}
 
 
 def run_relogin_session(account_id):
@@ -1658,7 +1670,7 @@ def run_relogin_session(account_id):
             "rows": [{"id": int(account_id), "email": email, "ok": True, "sid": prx["sid"] if prx else "", "region": prx["region"] if prx else ""}],
         }
     except Exception as e:
-        err_msg = f"{stage}: {e}"
+        err_msg = f"{stage}: {_clean_exc_msg(e)}"
         log(f"[{email}] Web重登失败 ({err_msg})")
         return {
             "ok": 0,

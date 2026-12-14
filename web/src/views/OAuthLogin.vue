@@ -814,7 +814,7 @@ onUnmounted(() => {
             </td>
             <td>
               <span v-if="runningIds.has(acc.id)" class="tag run">自动登录中…</span>
-              <span v-else-if="rowStatus[acc.id]?.state === 'bad'" class="tag bad">{{ rowStatus[acc.id].text }}</span>
+              <span v-else-if="rowStatus[acc.id]?.state === 'bad'" class="tag bad oauth-status-tag" :title="rowStatus[acc.id].text">{{ rowStatus[acc.id].text }}</span>
               <div v-else-if="acc.has_oauth" class="row" style="gap: 6px">
                 <span class="tag ok">已授权 · {{ acc.oauth_plan || 'free' }}</span>
                 <span class="muted" style="font-size: 11px">{{ acc.oauth_target || '' }}</span>

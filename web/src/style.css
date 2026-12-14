@@ -891,7 +891,8 @@ a.cp:hover {
 .oauth-target-card.active .oauth-dot{background:#4f8cff;box-shadow:0 0 0 3px rgba(79,140,255,.25)}
 .oauth-cred-bar{display:flex;flex-wrap:wrap;gap:12px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);font-size:12px}
 .oauth-cred-item{display:flex;align-items:center;gap:6px}
-.oauth-mini{padding:4px 8px!important;font-size:12px!important}
+.oauth-mini{padding:4px 8px!important;font-size:12px!important;white-space:nowrap!important}
+.oauth-status-tag{display:inline-block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 .oauth-pre{margin:0;padding:12px;border-radius:8px;background:#111316;border:1px solid rgba(255,255,255,.08);color:#d7dde8;font-size:12px;line-height:1.5;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 .oauth-log-dot{width:8px;height:8px;border-radius:50%;background:#6e737c;display:inline-block}
 .oauth-log-dot.active{background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.25)}
