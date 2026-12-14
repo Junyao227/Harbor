@@ -252,5 +252,5 @@ python3 -m py_compile sidecar/oauth_api.py
 
 | Contributor | Role |
 | --- | --- |
-| [@chixiaotao-Exm](https://github.com/chixiaotao-Exm) | Creator & Maintainer |
-| **Antigravity** (Google DeepMind) | AI Co-Author · Pure-HTTP OAuth Login, Relogin Sidecar, sub2api/CPA Export & Multi-threading |
+| [@chixiaotao-Exm](https://github.com/chixiaotao-Exm) | Creator & Maintainer · Go 核心架构与单二进制部署、批量开户调度引擎、接码与上游协议、代理清洗与出口探活、异步 2FA 状态机（Q1–Q5）、优惠查价、Vue 3 工作台与运维脚本 |
+| **Antigravity** (Google DeepMind) | AI Co-Author · 纯 HTTP 协议 OAuth 授权登录、Web 会话重登边车、sub2api/CPA 导出与一键导入、多线程并发 |
