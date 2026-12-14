@@ -33,6 +33,7 @@ const dict: Dict = {
   'nav.async': ['异步任务', 'Async jobs'],
   'nav.group.data': ['数据', 'Data'],
   'nav.accounts': ['账号', 'Accounts'],
+  'nav.oauth': ['授权登录', 'OAuth Login'],
   'nav.group.config': ['配置', 'Config'],
   'nav.settings': ['设置', 'Settings'],
   'nav.foot': ['已绑双因子 {mfa} · 未绑 {plain}', '{mfa} with 2FA · {plain} without'],

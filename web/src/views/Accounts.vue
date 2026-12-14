@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
 
@@ -201,6 +201,171 @@ async function exportTxt() {
 
 const pushResult = ref<{ text: string; bad: boolean } | null>(null)
 
+const reloginBusy = ref<Record<number, boolean>>({})
+const rlLogs = ref<{ i: string; at: string; text: string; level: string }[]>([])
+const protoLogs = ref<{ i: number | string; at: string; text: string }[]>([])
+const rlLogTab = ref<'detail' | 'summary'>('detail')
+const rlPanelOpen = ref(false)
+const rlBatchRunning = ref(false)
+const rlStopFlag = ref(false)
+const rlProg = ref({ done: 0, total: 0, ok: 0, fail: 0 })
+const savedAccConc = Number(window.localStorage.getItem('harbor_acc_conc')) || 5
+const rlConcurrency = ref([1, 3, 5, 10, 20].includes(savedAccConc) ? savedAccConc : 5)
+
+let protoLogSeq = 0
+let protoLogTimer: number | null = null
+
+function setRlConcurrency(v: number) {
+  const n = Number(v) || 5
+  rlConcurrency.value = n
+  try {
+    window.localStorage.setItem('harbor_acc_conc', String(n))
+  } catch {}
+}
+
+function classifyRlLevel(text: string) {
+  const s = String(text || '')
+  if (/成功|完成|通过|ok|saved|eligible|免费/i.test(s)) return 'ok'
+  if (/失败|异常|错误|401|403|409|429|timeout|eof|fail|error|invalid|触发/i.test(s)) return 'bad'
+  if (/开始|正在|重试|复查|proxy|sid|1\/6|2\/6|3\/6|4\/6|5\/6|6\/6/i.test(s)) return 'info'
+  return ''
+}
+
+async function pollProtoLogs() {
+  if (!rlPanelOpen.value && !rlBatchRunning.value && Object.keys(reloginBusy.value).length === 0) return
+  try {
+    const resp = await fetch(`/api/oauth/logs?since=${protoLogSeq}`, { cache: 'no-store' })
+    if (!resp.ok) return
+    const j = await resp.json()
+    if (typeof j.seq === 'number') protoLogSeq = j.seq
+    if (Array.isArray(j.items) && j.items.length) {
+      protoLogs.value = [...[...j.items].reverse(), ...protoLogs.value].slice(0, 300)
+    }
+  } catch {}
+}
+
+function ensureProtoPoller() {
+  pollProtoLogs()
+  if (!protoLogTimer) protoLogTimer = window.setInterval(pollProtoLogs, 1200)
+}
+
+function addRlLog(text: string, level = '') {
+  const at = new Date().toTimeString().slice(0, 8)
+  rlLogs.value = [{ i: `${Date.now()}-${Math.random()}`, at, text, level: level || classifyRlLevel(text) }, ...rlLogs.value].slice(0, 200)
+  rlPanelOpen.value = true
+  ensureProtoPoller()
+}
+
+async function reloginById(id: number, label?: string) {
+  const hit = rows.value.find((x) => x.id === id)
+  const name = label || (hit ? hit.email : `#${id}`)
+  reloginBusy.value = { ...reloginBusy.value, [id]: true }
+  addRlLog(`[${name}] 开始重新登录…`, 'info')
+  try {
+    let lastErr = ''
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      if (attempt > 0) {
+        addRlLog(`[${name}] 代理/409 波动，2 秒后第 ${attempt}/2 次重试…`, 'info')
+        await new Promise((res) => setTimeout(res, 2000))
+      }
+      const resp = await fetch('/api/oauth/relogin-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      const j = await resp.json().catch(() => ({}))
+      if (resp.ok && j && Number(j.ok) > 0) {
+        const rowInfo = Array.isArray(j.rows) && j.rows[0] ? j.rows[0] : null
+        const extra = rowInfo?.sid ? ` [${rowInfo.region || ''} sid=${rowInfo.sid}]` : ''
+        addRlLog(`[${name}] 协议重登成功${extra}`, 'ok')
+        pollProtoLogs()
+        return { ok: true, error: '' }
+      }
+      const rowErr = j?.rows?.[0]?.error
+      const rawErr = rowErr || j?.error || (!resp.ok ? `HTTP ${resp.status}` : '未知失败')
+      lastErr = String(rawErr).replace(/\s+/g, ' ').trim()
+      const isTransient = /socks|proxy|代理|eof|timeout|timed out|deadline|reset|refused|409|invalid_state|sentinel/i.test(lastErr)
+      if (!isTransient || attempt >= 2 || rlStopFlag.value) {
+        addRlLog(`[${name}] 重新登录失败：${lastErr}`, 'bad')
+        return { ok: false, error: lastErr }
+      }
+      addRlLog(`[${name}] 第 ${attempt + 1} 次失败（${lastErr.slice(0, 110)}），准备重试…`, 'bad')
+    }
+    addRlLog(`[${name}] 重新登录失败：${lastErr}`, 'bad')
+    return { ok: false, error: lastErr }
+  } catch (err: any) {
+    const m = err?.message || '请求异常'
+    addRlLog(`[${name}] 重新登录异常：${m}`, 'bad')
+    return { ok: false, error: m }
+  } finally {
+    const next = { ...reloginBusy.value }
+    delete next[id]
+    reloginBusy.value = next
+  }
+}
+
+async function reloginOne(r: Acc) {
+  if (reloginBusy.value[r.id]) return
+  toast(`${r.email} 正在重新登录…`)
+  const res = await reloginById(r.id, r.email)
+  if (res.ok) {
+    pushResult.value = { text: `${r.email} 重新登录成功`, bad: false }
+    await load()
+  } else {
+    pushResult.value = { text: `${r.email} 重新登录失败：${res.error}`, bad: true }
+  }
+}
+
+function stopRelogin() {
+  if (!rlBatchRunning.value) return
+  rlStopFlag.value = true
+  addRlLog('已请求停止批量重登，等待当前线程完成…', 'bad')
+}
+
+async function reloginBatch() {
+  if (rlBatchRunning.value) return
+  const ids = picked.value.size > 0 ? [...picked.value] : rows.value.map((x) => x.id)
+  if (!ids.length) return toast('请先勾选需要重新登录的账号')
+  rlBatchRunning.value = true
+  rlStopFlag.value = false
+  rlPanelOpen.value = true
+  rlProg.value = { done: 0, total: ids.length, ok: 0, fail: 0 }
+  busy.value = true
+  const conc = Math.max(1, Math.min(20, Number(rlConcurrency.value) || 5))
+  addRlLog(`开始批量重新登录：共 ${ids.length} 个账号（并发 ${conc} 线程）`, 'info')
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(conc, ids.length) }, async () => {
+    while (cursor < ids.length && !rlStopFlag.value) {
+      const id = ids[cursor++]
+      const res = await reloginById(id)
+      rlProg.value = {
+        done: rlProg.value.done + 1,
+        total: ids.length,
+        ok: rlProg.value.ok + (res.ok ? 1 : 0),
+        fail: rlProg.value.fail + (res.ok ? 0 : 1),
+      }
+    }
+  })
+  try {
+    await Promise.all(workers)
+    const p = rlProg.value
+    const summary = rlStopFlag.value
+      ? `批量重登已停止：已完成 ${p.done}/${p.total}（成功 ${p.ok}，失败 ${p.fail}）`
+      : `批量重登完成：共 ${p.total} 个（成功 ${p.ok}，失败 ${p.fail}）`
+    addRlLog(summary, p.ok > 0 ? 'ok' : 'bad')
+    pushResult.value = { text: summary, bad: p.ok === 0 && p.fail > 0 }
+    await load()
+  } finally {
+    rlBatchRunning.value = false
+    rlStopFlag.value = false
+    busy.value = false
+  }
+}
+
+onUnmounted(() => {
+  if (protoLogTimer) clearInterval(protoLogTimer)
+})
+
 async function pushToAsync() {
   const ids = [...picked.value]
   pushResult.value = null
@@ -278,9 +443,65 @@ onMounted(() => {
       <button class="btn-ghost" @click="selectAllPages">{{ tf('acc.selectAll', { n: total }) }}</button>
       <button class="btn-ghost" :disabled="busy" @click="checkPrice">{{ t('acc.checkPrice') }}</button>
       <button class="btn-ghost" :disabled="busy" @click="refreshSession">{{ t('acc.refreshSession') }}</button>
+      <select
+        :value="rlConcurrency"
+        :disabled="rlBatchRunning"
+        style="width: 110px"
+        @change="setRlConcurrency(Number(($event.target as HTMLSelectElement).value))"
+      >
+        <option :value="1">并发 1 线程</option>
+        <option :value="3">并发 3 线程</option>
+        <option :value="5">并发 5 线程</option>
+        <option :value="10">并发 10 线程</option>
+        <option :value="20">并发 20 线程</option>
+      </select>
+      <button class="btn-plain" :disabled="busy" @click="reloginBatch">
+        {{ rlBatchRunning ? `重登中 (${rlProg.done}/${rlProg.total})` : (picked.size > 0 ? `协议重登所选 (${picked.size})` : '协议重登当前页') }}
+      </button>
+      <button v-if="rlBatchRunning" class="btn-danger" @click="stopRelogin">停止重登</button>
+      <button class="btn-ghost" @click="rlPanelOpen = !rlPanelOpen; if (rlPanelOpen) ensureProtoPoller()">
+        {{ rlPanelOpen ? '收起重登日志' : `重登日志${protoLogs.length ? ` (${protoLogs.length})` : ''}` }}
+      </button>
       <button class="btn-ghost" @click="clearPicked">{{ t('acc.clearPick') }}</button>
       <span class="muted">{{ tf('acc.selected', { n: picked.size }) }}</span>
       <span v-if="msg" class="muted">{{ msg }}</span>
+    </div>
+  </div>
+
+  <div v-if="rlPanelOpen" class="card" style="margin-bottom: 14px">
+    <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+      <div class="row" style="gap: 8px">
+        <span class="oauth-log-dot" :class="{ active: rlBatchRunning }"></span>
+        <strong>重新登录实时日志</strong>
+        <span v-if="rlProg.total > 0" class="tag ok">
+          进度 {{ rlProg.done }}/{{ rlProg.total }} · 成功 {{ rlProg.ok }} · 失败 {{ rlProg.fail }}
+        </span>
+      </div>
+      <div class="row" style="gap: 6px">
+        <button class="btn-ghost oauth-mini" :class="{ active: rlLogTab === 'detail' }" @click="rlLogTab = 'detail'; ensureProtoPoller()">
+          详细协议日志 ({{ protoLogs.length }})
+        </button>
+        <button class="btn-ghost oauth-mini" :class="{ active: rlLogTab === 'summary' }" @click="rlLogTab = 'summary'">
+          重登摘要 ({{ rlLogs.length }})
+        </button>
+        <button v-if="rlBatchRunning" class="btn-danger oauth-mini" @click="stopRelogin">停止</button>
+        <button class="btn-ghost oauth-mini" @click="rlLogTab === 'detail' ? (protoLogs = []) : (rlLogs = [])">清空</button>
+        <button class="btn-ghost oauth-mini" @click="rlPanelOpen = false">收起</button>
+      </div>
+    </div>
+    <div v-if="rlLogTab === 'detail'" class="oauth-logs-box" style="height: 200px">
+      <div v-for="l in protoLogs.slice(0, 200)" :key="l.i" class="oauth-log-line" :class="classifyRlLevel(l.text)">
+        <span class="oauth-log-ts">{{ l.at }}</span>
+        <span>{{ l.text }}</span>
+      </div>
+      <div v-if="!protoLogs.length" class="muted" style="font-size: 12px">暂无详细协议日志…</div>
+    </div>
+    <div v-else class="oauth-logs-box" style="height: 200px">
+      <div v-for="l in rlLogs" :key="l.i" class="oauth-log-line" :class="l.level">
+        <span class="oauth-log-ts">{{ l.at }}</span>
+        <span>{{ l.text }}</span>
+      </div>
+      <div v-if="!rlLogs.length" class="muted" style="font-size: 12px">暂无重登摘要…</div>
     </div>
   </div>
 
@@ -341,6 +562,14 @@ onMounted(() => {
             </td>
             <td class="col-actions">
               <button class="btn-ghost" style="padding: 4px 6px; font-size: 12px" @click="copyAll(r)">{{ t('acc.copyRow') }}</button>
+              <button
+                class="btn-ghost"
+                style="padding: 4px 6px; font-size: 12px"
+                :disabled="!!reloginBusy[r.id] || busy"
+                @click="reloginOne(r)"
+              >
+                {{ reloginBusy[r.id] ? '登录中…' : '重新登录' }}
+              </button>
             </td>
           </tr>
           <tr v-if="!rows.length"><td colspan="10" class="empty">{{ t('acc.emptyPage') }}</td></tr>

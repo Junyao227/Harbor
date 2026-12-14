@@ -1,0 +1,19 @@
+[Unit]
+Description=Harbor OAuth login & JSON export sidecar (sub2api / CPA)
+After=network-online.target harbor.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/harbor
+Environment=HARBOR_DB=/opt/harbor/data/harbor.db
+# Optional defaults for target console links:
+# Environment=SUB2API_BASE_URL=https://your-sub2api.example.com
+# Environment=CPA_BASE_URL=https://your-cpa.example.com
+ExecStart=/usr/bin/python3 -u /opt/harbor/sidecar/oauth_api.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

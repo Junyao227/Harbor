@@ -878,3 +878,44 @@ a.cp:hover {
   font: 10.5px/1 var(--mono);
   color: var(--dim);
 }
+
+/* OAuth login, live protocol log box, and export settings modal */
+.oauth-targets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}
+@media (max-width:860px){.oauth-targets{grid-template-columns:1fr}}
+.oauth-target-card{cursor:pointer;transition:border-color .15s,background .15s;border:1px solid rgba(255,255,255,.08)}
+.oauth-target-card:hover{border-color:rgba(255,255,255,.2)}
+.oauth-target-card.active{border-color:#4f8cff;background:rgba(79,140,255,.08)}
+.oauth-target-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.oauth-target-title{display:flex;align-items:center;gap:8px}
+.oauth-dot{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.25)}
+.oauth-target-card.active .oauth-dot{background:#4f8cff;box-shadow:0 0 0 3px rgba(79,140,255,.25)}
+.oauth-cred-bar{display:flex;flex-wrap:wrap;gap:12px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);font-size:12px}
+.oauth-cred-item{display:flex;align-items:center;gap:6px}
+.oauth-mini{padding:4px 8px!important;font-size:12px!important}
+.oauth-pre{margin:0;padding:12px;border-radius:8px;background:#111316;border:1px solid rgba(255,255,255,.08);color:#d7dde8;font-size:12px;line-height:1.5;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.oauth-log-dot{width:8px;height:8px;border-radius:50%;background:#6e737c;display:inline-block}
+.oauth-log-dot.active{background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.25)}
+.oauth-logs-box{height:175px;overflow:auto;padding:10px 12px;border-radius:8px;background:#101215;border:1px solid rgba(255,255,255,.07);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6}
+.oauth-log-line{display:flex;gap:8px;padding:1px 0;color:#cbd5e1;word-break:break-all}
+.oauth-log-line.ok{color:#6ee7b7}
+.oauth-log-line.bad{color:#fca5a5}
+.oauth-log-line.info{color:#93c5fd}
+.oauth-log-ts{color:#64748b;flex:0 0 auto}
+.oauth-modal-mask{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.65);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px}
+.oauth-modal{width:min(680px,96vw);max-height:88vh;display:flex;flex-direction:column;background:#1b1d22;border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.55);overflow:hidden}
+.oauth-modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.08)}
+.oauth-modal-body{padding:14px 18px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+.oauth-modal-foot{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-top:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.18)}
+.oauth-cfg-sec{padding:12px;border-radius:10px;background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.07);display:flex;flex-direction:column;gap:10px}
+.oauth-cfg-sec-title{font-size:12px;font-weight:600;color:#93c5fd;letter-spacing:.3px}
+.oauth-cfg-row{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer}
+.oauth-cfg-text{display:flex;flex-direction:column;gap:2px}
+.oauth-cfg-title{font-size:13px;color:#e5e7eb}
+.oauth-switch{width:18px;height:18px;accent-color:#4f8cff;cursor:pointer;flex:0 0 auto}
+.oauth-cfg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding-top:4px}
+@media (max-width:600px){.oauth-cfg-grid{grid-template-columns:1fr}}
+.oauth-cfg-field{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.oauth-cfg-sub{display:flex;align-items:center;gap:8px;padding-left:2px;font-size:12px}
+.oauth-group-list{display:flex;flex-wrap:wrap;gap:8px}
+.oauth-group-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);font-size:12px;cursor:pointer;user-select:none}
+.oauth-group-chip.active{border-color:#4f8cff;background:rgba(79,140,255,.15);color:#fff}

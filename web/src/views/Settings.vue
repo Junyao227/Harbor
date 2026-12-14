@@ -38,6 +38,13 @@ const msg = ref('')
 const bad = ref(false)
 const regions = ref<Region[]>([])
 
+const sub2Url = ref('')
+const sub2Key = ref('')
+const sub2ShowKey = ref(false)
+const sub2TestMsg = ref('')
+const sub2TestBad = ref(false)
+const sub2Testing = ref(false)
+
 const regionHint = computed(() => {
   const r = regions.value.find((x) => x.code === v.value.region)
   return r ? regionLabel(r) : v.value.region
@@ -50,6 +57,50 @@ async function load() {
   if (rr.ok) {
     const j = await rr.json()
     if (Array.isArray(j.regions) && j.regions.length) regions.value = j.regions
+  }
+  try {
+    const os = await fetch('/api/oauth/settings', { cache: 'no-store' })
+    if (os.ok) {
+      const oj = await os.json()
+      if (oj?.settings) {
+        if (oj.settings.sub2api_base_url) sub2Url.value = oj.settings.sub2api_base_url
+        if (oj.settings.sub2api_api_key !== undefined) sub2Key.value = oj.settings.sub2api_api_key
+      }
+    }
+  } catch {}
+}
+
+async function testSub2Api() {
+  sub2TestMsg.value = ''
+  sub2TestBad.value = false
+  if (!sub2Key.value.trim()) {
+    sub2TestBad.value = true
+    sub2TestMsg.value = '请先输入 sub2api 后台 API Key'
+    return
+  }
+  sub2Testing.value = true
+  try {
+    const r = await fetch('/api/oauth/sub2api-groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base_url: sub2Url.value.trim(),
+        api_key: sub2Key.value.trim(),
+      }),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok || !j.ok) {
+      sub2TestBad.value = true
+      sub2TestMsg.value = `连接失败：${j.error || r.status}`
+    } else {
+      const cnt = Array.isArray(j.groups) ? j.groups.length : 0
+      sub2TestMsg.value = `连接成功 · 已获取到 ${cnt} 个分组`
+    }
+  } catch {
+    sub2TestBad.value = true
+    sub2TestMsg.value = '请求异常'
+  } finally {
+    sub2Testing.value = false
   }
 }
 
@@ -76,6 +127,16 @@ async function save() {
   v.value = await r.json()
   key.value = ''
   proxy.value = ''
+  try {
+    await fetch('/api/oauth/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sub2api_base_url: sub2Url.value.trim(),
+        sub2api_api_key: sub2Key.value.trim(),
+      }),
+    })
+  } catch {}
   msg.value = tf('settings.saved', {})
 }
 
@@ -161,6 +222,36 @@ function rememberSoon() {
         <span class="track"></span><span>{{ tf('settings.addMFA', {}) }}</span>
       </label>
     </div>
+  </div>
+
+  <div class="card">
+    <h2>sub2api 后台配置</h2>
+    <label class="f">sub2api 地址</label>
+    <input v-model="sub2Url" type="text" placeholder="https://your-sub2api.example.com" />
+
+    <label class="f">sub2api 后台 API Key</label>
+    <div class="row" style="gap: 8px">
+      <input
+        v-model="sub2Key"
+        :type="sub2ShowKey ? 'text' : 'password'"
+        placeholder="输入 Admin API Key"
+        style="flex: 1"
+      />
+      <button class="btn-ghost" type="button" @click="sub2ShowKey = !sub2ShowKey">
+        {{ sub2ShowKey ? '隐藏' : '显示' }}
+      </button>
+      <button class="btn-plain" type="button" :disabled="sub2Testing" @click="testSub2Api">
+        {{ sub2Testing ? '测试中…' : '测试连接' }}
+      </button>
+    </div>
+    <p
+      v-if="sub2TestMsg"
+      style="margin-top: 8px; font-size: 12px"
+      :style="{ color: sub2TestBad ? 'var(--danger)' : 'var(--ok)' }"
+    >
+      {{ sub2TestMsg }}
+    </p>
+    <p class="hint">与「授权登录」页的导出设置共用，点击下方保存按钮一并保存。</p>
   </div>
 
   <div class="row">

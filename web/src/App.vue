@@ -54,6 +54,7 @@ onMounted(() => {
           {{ tf('nav.accounts', {}) }}
           <span class="pill">{{ counts.mfa + counts.plain }}</span>
         </RouterLink>
+        <RouterLink to="/oauth" active-class="active">{{ tf('nav.oauth', {}) }}</RouterLink>
         <div class="nav-group">{{ tf('nav.group.config', {}) }}</div>
         <RouterLink to="/settings" active-class="active">{{ tf('nav.settings', {}) }}</RouterLink>
       </nav>
