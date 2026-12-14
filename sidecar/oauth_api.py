@@ -473,6 +473,28 @@ def extract_claims(id_token, fallback_email=""):
     }
 
 
+def _normalize_proxy_url(raw):
+    s = re.sub(r"\s+", "", str(raw or "").replace("：", ":")).strip()
+    if not s:
+        return ""
+    scheme = "socks5h"
+    body = s
+    if "://" in s:
+        sch, body = s.split("://", 1)
+        sch_l = sch.lower()
+        if sch_l in ("http", "https"):
+            scheme = sch_l
+        else:
+            scheme = "socks5h"
+    # Handle host:port:user:pass (no '@', 4 colon-separated parts where parts[1] is numeric port)
+    if "@" not in body:
+        parts = body.split(":")
+        if len(parts) == 4 and parts[1].isdigit():
+            host, port, user, pwd = parts
+            return f"{scheme}://{user}:{pwd}@{host}:{port}"
+    return f"{scheme}://{body}"
+
+
 def get_proxy_config():
     c = db()
     try:
@@ -481,11 +503,9 @@ def get_proxy_config():
         c.close()
     if not row or not row["proxy"]:
         return None
-    tmpl = row["proxy"].strip()
-    if tmpl.lower().startswith("socks5://"):
-        tmpl = "socks5h://" + tmpl[len("socks5://"):]
-    elif "://" not in tmpl:
-        tmpl = "socks5h://" + tmpl
+    tmpl = _normalize_proxy_url(row["proxy"])
+    if not tmpl:
+        return None
     region = (row["region"] or "US").strip().upper() or "US"
     sid = "".join(random.choices(string.ascii_letters + string.digits, k=8))
     resolved = tmpl.replace("{sid}", sid).replace("{region}", region)
@@ -497,12 +517,16 @@ def get_proxy_config():
     u = urllib.parse.urlparse(resolved)
     if not u.hostname:
         return None
-    http_server = f"http://{u.hostname}:{u.port}" if u.port else f"http://{u.hostname}"
+    try:
+        port = u.port
+    except ValueError:
+        return None
+    http_server = f"http://{u.hostname}:{port}" if port else f"http://{u.hostname}"
     return {
         "sid": sid,
         "region": region,
         "socks_url": resolved,
-        "http_url": f"http://{u.username}:{u.password}@{u.hostname}:{u.port}" if u.username else http_server,
+        "http_url": f"http://{u.username}:{u.password}@{u.hostname}:{port}" if u.username else http_server,
         "http_server": http_server,
         "username": urllib.parse.unquote(u.username or ""),
         "password": urllib.parse.unquote(u.password or ""),
@@ -641,17 +665,22 @@ def save_token_record(account_id, target, token_resp, auth_url="", fallback_emai
 
 
 def _parse_proxy_entry(proxy_url):
-    if not proxy_url:
+    norm = _normalize_proxy_url(proxy_url)
+    if not norm:
         return None
-    u = urllib.parse.urlparse(proxy_url.strip())
+    u = urllib.parse.urlparse(norm)
     if not u.hostname:
+        return None
+    try:
+        uport = u.port
+    except ValueError:
         return None
     proto = (u.scheme or "socks5").lower()
     if proto in ("socks5h", "socks5"):
         proto = "socks5"
     elif proto in ("http", "https"):
         proto = proto
-    port = int(u.port or (1080 if proto == "socks5" else 80))
+    port = int(uport or (1080 if proto == "socks5" else 80))
     user = urllib.parse.unquote(u.username or "")
     pwd = urllib.parse.unquote(u.password or "")
     pkey = f"{proto}|{u.hostname}|{port}|{user}|{pwd}"
