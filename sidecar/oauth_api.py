@@ -482,6 +482,10 @@ def get_proxy_config():
     if not row or not row["proxy"]:
         return None
     tmpl = row["proxy"].strip()
+    if tmpl.lower().startswith("socks5://"):
+        tmpl = "socks5h://" + tmpl[len("socks5://"):]
+    elif "://" not in tmpl:
+        tmpl = "socks5h://" + tmpl
     region = (row["region"] or "US").strip().upper() or "US"
     sid = "".join(random.choices(string.ascii_letters + string.digits, k=8))
     resolved = tmpl.replace("{sid}", sid).replace("{region}", region)
