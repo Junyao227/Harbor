@@ -11,6 +11,12 @@
 
 Go 单二进制主服务 + Vue 3 前端 + Python 纯协议 OAuth/重登边车服务
 
+<br />
+
+<a href="https://api.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
+  <img src="docs/assets/sponsor-banner.png" alt="恶小梦 API · OpenAI 接口中转 · 0.05X 起" width="100%" />
+</a>
+
 </div>
 
 ---
