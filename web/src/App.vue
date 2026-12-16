@@ -51,14 +51,6 @@ async function checkUpdate(force = false) {
 
 async function applyUpdate() {
   if (verUpdating.value) return
-  const msg = verInfo.value.commit_msg ? `\n更新内容：${verInfo.value.commit_msg}` : ''
-  if (
-    !window.confirm(
-      `确认从 GitHub 一键更新到 ${verInfo.value.latest_display || verInfo.value.latest_commit}？${msg}\n更新完成后将自动重启服务并刷新页面。`,
-    )
-  ) {
-    return
-  }
   verUpdating.value = true
   verNote.value = '更新中…'
   try {
