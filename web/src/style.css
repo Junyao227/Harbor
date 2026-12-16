@@ -920,3 +920,11 @@ a.cp:hover {
 .oauth-group-list{display:flex;flex-wrap:wrap;gap:8px}
 .oauth-group-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);font-size:12px;cursor:pointer;user-select:none}
 .oauth-group-chip.active{border-color:#4f8cff;background:rgba(79,140,255,.15);color:#fff}
+
+.brand-ver-row{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
+.brand-ver-btn{appearance:none;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:#9aa1ac;font-size:11px;line-height:1.2;padding:2px 6px;border-radius:5px;cursor:pointer;transition:border-color .15s,color .15s}
+.brand-ver-btn:hover{border-color:rgba(255,255,255,.25);color:#e5e7eb}
+.brand-ver-btn:disabled{opacity:.6;cursor:default}
+.brand-ver-note{font-size:11px;color:#93c5fd}
+.brand-upd-btn{appearance:none;border:1px solid rgba(244,63,94,.45);background:rgba(244,63,94,.16);color:#fda4af;font-size:11px;line-height:1.2;padding:2px 7px;border-radius:5px;cursor:pointer;font-weight:500;transition:background .15s,color .15s}
+.brand-upd-btn:hover{background:rgba(244,63,94,.3);color:#fff}

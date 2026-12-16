@@ -13,6 +13,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import sqlite3
 import string
 import struct
@@ -27,6 +28,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from curl_cffi import requests as cf_requests
 
 DB = os.environ.get("HARBOR_DB", "/opt/harbor/data/harbor.db")
+VERSION_FILE = os.environ.get("HARBOR_VERSION_FILE", "/opt/harbor/data/version.json")
+GITHUB_REPO = os.environ.get("HARBOR_GITHUB_REPO", "chixiaotao-Exm/Harbor")
+DEFAULT_VERSION = "v1.1.0"
+
+_UPDATE_CACHE = {"at": 0.0, "data": None}
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_STATE = {"running": False, "ok": None, "stage": "", "message": "", "updated_at": 0}
 
 AUTH_URL = "https://auth.openai.com/oauth/authorize"
 TOKEN_URL = "https://auth.openai.com/oauth/token"
@@ -995,6 +1003,202 @@ def safe_filename(s):
     return re.sub(r"[^A-Za-z0-9._@-]+", "_", str(s or "account"))
 
 
+def _read_local_version():
+    data = {"version": DEFAULT_VERSION, "commit": "", "updated_at": 0}
+    try:
+        if os.path.exists(VERSION_FILE):
+            raw = json.loads(open(VERSION_FILE, "r", encoding="utf-8").read())
+            if isinstance(raw, dict):
+                data.update(raw)
+    except Exception:
+        pass
+    # Also try reading harbor binary version if version is still default
+    if not data.get("version"):
+        data["version"] = DEFAULT_VERSION
+    return data
+
+
+def _write_local_version(version, commit=""):
+    os.makedirs(os.path.dirname(VERSION_FILE), exist_ok=True)
+    payload = {
+        "version": version or DEFAULT_VERSION,
+        "commit": commit or "",
+        "updated_at": int(time.time()),
+    }
+    with open(VERSION_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    return payload
+
+
+def _parse_semver(v):
+    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def check_github_update(force=False):
+    now = time.time()
+    with _UPDATE_LOCK:
+        if not force and _UPDATE_CACHE["data"] and (now - _UPDATE_CACHE["at"] < 300):
+            return _UPDATE_CACHE["data"]
+
+    local = _read_local_version()
+    cur_ver = local.get("version") or DEFAULT_VERSION
+    cur_sha = (local.get("commit") or "")[:8]
+
+    hdr = {"User-Agent": "Harbor-Updater", "Accept": "application/vnd.github+json"}
+    latest_tag = ""
+    release_url = f"https://github.com/{GITHUB_REPO}"
+    release_notes = ""
+    asset_url = ""
+    latest_sha = ""
+    commit_msg = ""
+    error_msg = ""
+
+    try:
+        # 1. Check latest GitHub Release
+        rr = cf_requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", headers=hdr, timeout=12)
+        if rr.status_code == 200:
+            rj = rr.json() or {}
+            latest_tag = str(rj.get("tag_name") or "").strip()
+            release_url = str(rj.get("html_url") or release_url)
+            release_notes = str(rj.get("body") or "")[:300]
+            for a in (rj.get("assets") or []):
+                aname = str(a.get("name") or "").lower()
+                if ("linux" in aname and "amd64" in aname) or aname == "harbor":
+                    asset_url = str(a.get("browser_download_url") or "")
+                    break
+
+        # 2. Fallback to latest tag if no release published yet
+        if not latest_tag:
+            rt = cf_requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/tags?per_page=1", headers=hdr, timeout=12)
+            if rt.status_code == 200:
+                tj = rt.json() or []
+                if isinstance(tj, list) and tj and isinstance(tj[0], dict):
+                    latest_tag = str(tj[0].get("name") or "").strip()
+
+        # 3. Check latest main commit
+        rc = cf_requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/commits/main", headers=hdr, timeout=12)
+        if rc.status_code == 200:
+            cj = rc.json() or {}
+            latest_sha = str(cj.get("sha") or "")[:8]
+            commit_msg = str(((cj.get("commit") or {}).get("message") or "")).splitlines()[0][:120]
+    except Exception as e:
+        error_msg = _clean_exc_msg(e)
+
+    # First-run bootstrap: record current main sha if local commit was never saved
+    if not cur_sha and latest_sha and not error_msg:
+        _write_local_version(cur_ver, latest_sha)
+        cur_sha = latest_sha
+
+    has_tag_update = bool(latest_tag and _parse_semver(latest_tag) > _parse_semver(cur_ver))
+    has_commit_update = bool(latest_sha and cur_sha and latest_sha != cur_sha)
+    has_update = (has_tag_update or has_commit_update) and not error_msg
+
+    latest_display = latest_tag if has_tag_update else (f"{cur_ver} ({latest_sha})" if has_commit_update else cur_ver)
+    res = {
+        "ok": not bool(error_msg),
+        "repo": GITHUB_REPO,
+        "current_version": cur_ver,
+        "current_commit": cur_sha,
+        "latest_version": latest_tag or cur_ver,
+        "latest_display": latest_display,
+        "latest_commit": latest_sha,
+        "commit_msg": commit_msg,
+        "release_url": release_url,
+        "release_notes": release_notes,
+        "asset_url": asset_url,
+        "has_update": has_update,
+        "checked_at": int(now),
+        "error": error_msg,
+    }
+    if not error_msg:
+        with _UPDATE_LOCK:
+            _UPDATE_CACHE["at"] = now
+            _UPDATE_CACHE["data"] = res
+    return res
+
+
+def _do_apply_update():
+    global _UPDATE_STATE
+    try:
+        _UPDATE_STATE = {"running": True, "ok": None, "stage": "checking", "message": "正在从 GitHub 检查最新版本…", "updated_at": int(time.time())}
+        info = check_github_update(force=True)
+        if not info.get("ok"):
+            raise RuntimeError(info.get("error") or "无法连接 GitHub")
+
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        bak_dir = f"/opt/harbor/backup/update-{ts}"
+        os.makedirs(bak_dir, exist_ok=True)
+
+        # 1. Backup & update sidecar oauth_api.py from GitHub main
+        _UPDATE_STATE["stage"] = "download_sidecar"
+        _UPDATE_STATE["message"] = "正在拉取最新 OAuth 边车代码…"
+        raw_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/sidecar/oauth_api.py"
+        r = cf_requests.get(raw_url, headers={"User-Agent": "Harbor-Updater"}, timeout=25)
+        if r.status_code == 200 and len(r.text) > 5000:
+            cur_script = os.path.abspath(__file__)
+            shutil.copy2(cur_script, os.path.join(bak_dir, "oauth_api.py"))
+            tmp_script = cur_script + ".new"
+            with open(tmp_script, "w", encoding="utf-8") as f:
+                f.write(r.text)
+            chk = subprocess.run(["python3", "-m", "py_compile", tmp_script], capture_output=True, text=True)
+            if chk.returncode != 0:
+                os.remove(tmp_script)
+                raise RuntimeError(f"新代码语法校验失败: {chk.stderr[:160]}")
+            os.replace(tmp_script, cur_script)
+            log(f"已从 GitHub 更新 oauth_api.py (commit={info.get('latest_commit')})")
+
+        # 2. If GitHub Release has a linux-amd64 binary asset, download & swap harbor binary
+        asset_url = info.get("asset_url") or ""
+        restart_harbor = False
+        if asset_url and os.path.exists("/opt/harbor/harbor"):
+            _UPDATE_STATE["stage"] = "download_binary"
+            _UPDATE_STATE["message"] = f"正在下载发布版二进制 ({info.get('latest_version')})…"
+            rb = cf_requests.get(asset_url, headers={"User-Agent": "Harbor-Updater"}, timeout=90)
+            if rb.status_code == 200 and len(rb.content) > 1000000:
+                shutil.copy2("/opt/harbor/harbor", os.path.join(bak_dir, "harbor"))
+                tmp_bin = "/opt/harbor/harbor.new"
+                with open(tmp_bin, "wb") as f:
+                    f.write(rb.content)
+                os.chmod(tmp_bin, 0o755)
+                os.replace(tmp_bin, "/opt/harbor/harbor")
+                restart_harbor = True
+                log(f"已更新 Harbor 主二进制至 {info.get('latest_version')}")
+
+        # 3. Record updated version & clear check cache
+        new_ver = info.get("latest_version") or info.get("current_version") or DEFAULT_VERSION
+        if _parse_semver(info.get("current_version")) > _parse_semver(new_ver):
+            new_ver = info.get("current_version")
+        _write_local_version(new_ver, info.get("latest_commit") or "")
+        with _UPDATE_LOCK:
+            _UPDATE_CACHE["at"] = 0.0
+            _UPDATE_CACHE["data"] = None
+
+        _UPDATE_STATE = {
+            "running": False,
+            "ok": True,
+            "stage": "restarting",
+            "message": f"更新完成（{new_ver} · {info.get('latest_commit', '')}），正在重启服务…",
+            "updated_at": int(time.time()),
+        }
+        log(_UPDATE_STATE["message"])
+
+        # Schedule graceful service restart after HTTP response flushes
+        def _delayed_restart():
+            time.sleep(1.5)
+            if restart_harbor:
+                subprocess.run(["systemctl", "restart", "harbor.service"], check=False)
+            subprocess.run(["systemctl", "restart", "harbor-oauth.service"], check=False)
+
+        threading.Thread(target=_delayed_restart, daemon=True).start()
+    except Exception as e:
+        err = _clean_exc_msg(e)
+        log(f"一键更新失败: {err}")
+        _UPDATE_STATE = {"running": False, "ok": False, "stage": "error", "message": f"更新失败：{err}", "updated_at": int(time.time())}
+
+
 def parse_callback_input(raw_input):
     raw = str(raw_input or "").strip()
     if not raw:
@@ -1886,6 +2090,19 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/oauth/health":
             return self._send_json({"ok": True, "targets": TARGET_URLS})
 
+        if p == "/api/oauth/update/check":
+            force = (qs.get("force") or ["0"])[0] in ("1", "true")
+            return self._send_json(check_github_update(force=force))
+
+        if p == "/api/oauth/update/status":
+            return self._send_json({"ok": True, "state": _UPDATE_STATE})
+
+        if p == "/api/oauth/update/apply":
+            if _UPDATE_STATE.get("running"):
+                return self._send_json({"ok": True, "state": _UPDATE_STATE})
+            threading.Thread(target=_do_apply_update, daemon=True).start()
+            return self._send_json({"ok": True, "started": True})
+
         if p == "/api/oauth/settings":
             return self._send_json({"ok": True, "settings": load_export_settings()})
 
@@ -2024,6 +2241,12 @@ class Handler(BaseHTTPRequestHandler):
                     "cpa_json": to_cpa_json(rec),
                 }
             )
+
+        if p == "/api/oauth/update/apply":
+            if _UPDATE_STATE.get("running"):
+                return self._send_json({"ok": True, "state": _UPDATE_STATE})
+            threading.Thread(target=_do_apply_update, daemon=True).start()
+            return self._send_json({"ok": True, "started": True})
 
         if p == "/api/oauth/settings":
             saved = save_export_settings(body)
