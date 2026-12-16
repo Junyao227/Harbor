@@ -1136,8 +1136,12 @@ def _do_apply_update():
         _UPDATE_STATE["stage"] = "download_sidecar"
         _UPDATE_STATE["message"] = "正在拉取最新 OAuth 边车代码…"
         raw_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/sidecar/oauth_api.py"
+        downloaded_ver = ""
         r = cf_requests.get(raw_url, headers={"User-Agent": "Harbor-Updater"}, timeout=25)
         if r.status_code == 200 and len(r.text) > 5000:
+            m_ver = re.search(r'DEFAULT_VERSION\s*=\s*["\']([^"\']+)["\']', r.text)
+            if m_ver:
+                downloaded_ver = m_ver.group(1).strip()
             cur_script = os.path.abspath(__file__)
             shutil.copy2(cur_script, os.path.join(bak_dir, "oauth_api.py"))
             tmp_script = cur_script + ".new"
@@ -1168,9 +1172,12 @@ def _do_apply_update():
                 log(f"已更新 Harbor 主二进制至 {info.get('latest_version')}")
 
         # 3. Record updated version & clear check cache
-        new_ver = info.get("latest_version") or info.get("current_version") or DEFAULT_VERSION
-        if _parse_semver(info.get("current_version")) > _parse_semver(new_ver):
-            new_ver = info.get("current_version")
+        candidates = [
+            info.get("current_version") or DEFAULT_VERSION,
+            info.get("latest_version") or "",
+            downloaded_ver,
+        ]
+        new_ver = max([v for v in candidates if v], key=_parse_semver)
         _write_local_version(new_ver, info.get("latest_commit") or "")
         with _UPDATE_LOCK:
             _UPDATE_CACHE["at"] = 0.0
