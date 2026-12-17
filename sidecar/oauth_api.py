@@ -1154,10 +1154,12 @@ def _do_apply_update():
             os.replace(tmp_script, cur_script)
             log(f"已从 GitHub 更新 oauth_api.py (commit={info.get('latest_commit')})")
 
-        # 2. If GitHub Release has a linux-amd64 binary asset, download & swap harbor binary
+        # 2. If GitHub Release has a strictly newer linux-amd64 binary asset, download & swap harbor binary (never downgrade)
         asset_url = info.get("asset_url") or ""
+        rel_ver = info.get("latest_version") or ""
+        cur_ver = info.get("current_version") or DEFAULT_VERSION
         restart_harbor = False
-        if asset_url and os.path.exists("/opt/harbor/harbor"):
+        if asset_url and os.path.exists("/opt/harbor/harbor") and _parse_semver(rel_ver) > _parse_semver(cur_ver):
             _UPDATE_STATE["stage"] = "download_binary"
             _UPDATE_STATE["message"] = f"正在下载发布版二进制 ({info.get('latest_version')})…"
             rb = cf_requests.get(asset_url, headers={"User-Agent": "Harbor-Updater"}, timeout=90)
