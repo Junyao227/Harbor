@@ -209,8 +209,8 @@ func (r *Runner) Start(cfg Config) error {
 	if cfg.Threads < 1 {
 		cfg.Threads = 1
 	}
-	if cfg.Threads > 8 {
-		cfg.Threads = 8
+	if cfg.Threads > 100 {
+		cfg.Threads = 100
 	}
 	r.stats = Stats{Running: true, Total: cfg.Count}
 	r.items = make([]Item, 0, cfg.Count)

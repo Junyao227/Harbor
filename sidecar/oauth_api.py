@@ -30,7 +30,7 @@ from curl_cffi import requests as cf_requests
 DB = os.environ.get("HARBOR_DB", "/opt/harbor/data/harbor.db")
 VERSION_FILE = os.environ.get("HARBOR_VERSION_FILE", "/opt/harbor/data/version.json")
 GITHUB_REPO = os.environ.get("HARBOR_GITHUB_REPO", "chixiaotao-Exm/Harbor")
-DEFAULT_VERSION = "v1.2.0"
+DEFAULT_VERSION = "v1.2.1"
 
 _UPDATE_CACHE = {"at": 0.0, "data": None}
 _UPDATE_LOCK = threading.Lock()
