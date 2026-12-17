@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import RegionSelect from '../components/RegionSelect.vue'
 import { tf, regionLabel } from '../i18n'
@@ -14,6 +14,7 @@ const customAvailStats = ref<{ orig: number; alias: number; total: number } | nu
 const customCleanInfo = ref('')
 const customCleaning = ref(false)
 let customCleanTimer: number | undefined
+let customLivePollTimer: number | undefined
 const { stat, items, logs, balance } = useLive()
 const err = ref('')
 const region = ref('RAND')
@@ -97,7 +98,7 @@ async function cleanCustomMails(manual = false) {
     } else if (manual) {
       customCleanInfo.value = '无重复或在库账号'
     }
-    if (rem > 0 && form.value.count > rem) {
+    if (rem > 0 && !stat.value.running && form.value.count > rem) {
       form.value.count = rem
     }
   } catch {
@@ -244,6 +245,18 @@ onMounted(() => {
   loadRegion()
   if (isCustomDomain.value && customMails.value.trim()) {
     void cleanCustomMails(false)
+  }
+  customLivePollTimer = window.setInterval(() => {
+    if (isCustomDomain.value && stat.value.running && customMails.value.trim()) {
+      void cleanCustomMails(false)
+    }
+  }, 2500)
+})
+
+onUnmounted(() => {
+  if (customLivePollTimer) {
+    window.clearInterval(customLivePollTimer)
+    customLivePollTimer = undefined
   }
 })
 </script>

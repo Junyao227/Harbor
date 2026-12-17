@@ -57,12 +57,17 @@ type Engine struct {
 	Marker *netx.Marker
 	Proxy  string
 
-	mu      sync.Mutex
-	board   map[int]map[int64]string // q -> id -> email
-	failed  map[int64]string         // id -> reason
-	running bool
-	pending int
-	wg      sync.WaitGroup
+	// IsMainRunning 可选回调：判断主开户队列是否仍在运行。
+	// 若主队列仍在跑，异步队列临时排空时不刷「异步队列收工」，等全部主任务与异步任务彻底结束后再统一收工。
+	IsMainRunning func() bool
+
+	mu          sync.Mutex
+	board       map[int]map[int64]string // q -> id -> email
+	failed      map[int64]string         // id -> reason
+	running     bool
+	pending     int
+	hadActivity bool
+	wg          sync.WaitGroup
 }
 
 // Board 返回各列正在处理的账号。
@@ -190,20 +195,30 @@ func (e *Engine) Start(ctx context.Context, ids []int64, proxy string) (int, err
 		e.wg.Add(1)
 		e.mu.Lock()
 		e.pending++
+		e.hadActivity = true
 		e.mu.Unlock()
 		queued++
 		go func(id int64, email string) {
 			defer func() {
+				e.logf("%s 异步任务收工", email)
 				e.mu.Lock()
 				e.pending--
 				left := e.pending
+				mainBusy := e.IsMainRunning != nil && e.IsMainRunning()
+				shouldFinishLog := false
 				if left == 0 {
 					e.running = false
+					if !mainBusy && e.hadActivity {
+						e.hadActivity = false
+						shouldFinishLog = true
+					}
 				}
 				e.mu.Unlock()
 				if left == 0 {
 					e.publishBoard()
-					e.logf("异步队列收工")
+					if shouldFinishLog {
+						e.logf("异步队列收工")
+					}
 				}
 				e.wg.Done()
 			}()
@@ -221,6 +236,21 @@ func (e *Engine) Start(ctx context.Context, ids []int64, proxy string) (int, err
 
 // Wait 等队列跑空，测试用。
 func (e *Engine) Wait() { e.wg.Wait() }
+
+// NotifyMainFinished 在主开户批次全部结束时由外部调用：
+// 若此时异步队列已排空且本批有过异步任务，则统一打印一次「异步队列收工」。
+func (e *Engine) NotifyMainFinished() {
+	e.mu.Lock()
+	shouldLog := e.pending == 0 && e.hadActivity
+	if shouldLog {
+		e.hadActivity = false
+	}
+	e.mu.Unlock()
+	if shouldLog {
+		e.publishBoard()
+		e.logf("异步队列收工")
+	}
+}
 
 func (e *Engine) runOne(ctx context.Context, id int64, email string) {
 	acc, err := e.Store.GetAccount(ctx, id)

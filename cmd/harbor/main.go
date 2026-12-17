@@ -74,10 +74,12 @@ func main() {
 	eng.New = func(ctx context.Context, proxy string) (mfa.Worker, error) {
 		return mfa.NewLiveWorker(netx.NewMarker(func(m string) { log.Info(m) }), proxy)(ctx, proxy)
 	}
-	// 开户成功后自动投递到异步队列。
+	// 开户成功后自动投递到异步队列，并在主队列全部结束后统一触发异步队列收工。
+	eng.IsMainRunning = rn.Running
 	rn.Enqueue = func(ctx context.Context, ids []int64, proxy string) (int, error) {
 		return eng.Start(ctx, ids, proxy)
 	}
+	rn.OnFinish = eng.NotifyMainFinished
 	srv := &api.Server{Store: st, Cfg: cfg, Log: log, WebDir: *webDir, Hub: hub, Runner: rn, MFA: eng,
 		Price:   pricing.New(""),
 		Version: Version, Commit: Commit, BuildTime: BuildTime}

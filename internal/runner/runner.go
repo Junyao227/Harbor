@@ -126,6 +126,8 @@ type Runner struct {
 
 	// Enqueue 把新号投进异步队列，由外部注入。
 	Enqueue func(ctx context.Context, ids []int64, proxy string) (int, error)
+	// OnFinish 主批次彻底收工后回调（通知异步队列可以汇总收工）。
+	OnFinish func()
 
 	mu          sync.Mutex
 	stats       Stats
@@ -255,6 +257,9 @@ func (r *Runner) Start(cfg Config) error {
 		r.wg.Wait()
 		r.finish()
 		r.Hub.Logf("收工：成功 %d，失败 %d", r.Stats().OK, r.Stats().Fail)
+		if r.OnFinish != nil {
+			r.OnFinish()
+		}
 		close(r.done)
 	}()
 	return nil
@@ -471,7 +476,7 @@ func (r *Runner) autoEnqueue(ctx context.Context, id int64, email, proxy string)
 		return
 	}
 	if n > 0 {
-		r.Hub.Logf("%s 已自动投递到异步队列", email)
+		r.Hub.Logf("%s 转交异步任务", email)
 	}
 }
 
