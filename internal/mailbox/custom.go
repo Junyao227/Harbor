@@ -2,12 +2,15 @@ package mailbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"html"
 	"io"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -121,17 +124,110 @@ func toJSONFeedURL(rawURL string) string {
 	return rawURL
 }
 
+// MakeAliasEmail 为邮箱生成确定性的 + 别名（如 user@icloud.com -> user+a7c3@icloud.com）。
+// 若原邮箱已包含 + 则返回空串，避免重复拼接别名。
+func MakeAliasEmail(baseEmail string, idx int) string {
+	at := strings.Index(baseEmail, "@")
+	if at <= 0 || at >= len(baseEmail)-1 {
+		return ""
+	}
+	local := baseEmail[:at]
+	domain := baseEmail[at+1:]
+	if strings.Contains(local, "+") {
+		return ""
+	}
+	if idx < 1 {
+		idx = 1
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(baseEmail) + "#alias#" + strconv.Itoa(idx)))
+	tag := hex.EncodeToString(sum[:])[:4]
+	return local + "+" + tag + "@" + domain
+}
+
+// ExpandResult 描述自定义邮箱列表经过在库过滤与别名裂变后的结果。
+type ExpandResult struct {
+	Expanded        []CustomEntry // 实际待开户列表（原邮箱在前，别名在后）
+	KeptBase        []CustomEntry // 仍有可用槽位（原邮箱或别名未在库）的原始行
+	OrigAvailable   int           // 可用原邮箱数
+	AliasAvailable  int           // 可用别名邮箱数
+	ExistingRemoved int           // 已在库被跳过的邮箱槽位数
+}
+
+// ExpandCustomEntries 对解析后的自定义邮箱进行在库过滤与可选别名裂变。
+// aliasCount <= 0 时不裂变；aliasCount > 0 时每个原邮箱额外生成 aliasCount 个别名，共享同一取码 URL。
+func ExpandCustomEntries(entries []CustomEntry, aliasCount int, existing map[string]struct{}) ExpandResult {
+	if aliasCount < 0 {
+		aliasCount = 0
+	}
+	if aliasCount > 5 {
+		aliasCount = 5
+	}
+	var origList []CustomEntry
+	var aliasList []CustomEntry
+	var keptBase []CustomEntry
+	existingRemoved := 0
+	seenExpanded := make(map[string]struct{}, len(entries)*(1+aliasCount))
+
+	for _, e := range entries {
+		baseHasSlot := false
+		origKey := strings.ToLower(e.Email)
+		if _, inDB := existing[origKey]; inDB {
+			existingRemoved++
+		} else if _, dup := seenExpanded[origKey]; !dup {
+			seenExpanded[origKey] = struct{}{}
+			origList = append(origList, e)
+			baseHasSlot = true
+		}
+
+		for i := 1; i <= aliasCount; i++ {
+			aliasEmail := MakeAliasEmail(e.Email, i)
+			if aliasEmail == "" {
+				continue
+			}
+			aliasKey := strings.ToLower(aliasEmail)
+			if _, inDB := existing[aliasKey]; inDB {
+				existingRemoved++
+				continue
+			}
+			if _, dup := seenExpanded[aliasKey]; dup {
+				continue
+			}
+			seenExpanded[aliasKey] = struct{}{}
+			aliasList = append(aliasList, CustomEntry{Email: aliasEmail, URL: e.URL})
+			baseHasSlot = true
+		}
+
+		if baseHasSlot {
+			keptBase = append(keptBase, e)
+		}
+	}
+
+	expanded := make([]CustomEntry, 0, len(origList)+len(aliasList))
+	expanded = append(expanded, origList...)
+	expanded = append(expanded, aliasList...)
+
+	return ExpandResult{
+		Expanded:        expanded,
+		KeptBase:        keptBase,
+		OrigAvailable:   len(origList),
+		AliasAvailable:  len(aliasList),
+		ExistingRemoved: existingRemoved,
+	}
+}
+
 type customSlot struct {
-	entry   CustomEntry
-	lastID  string
-	lastRec string
+	entry    CustomEntry
+	lastID   string
+	lastRec  string
+	released bool
 }
 
 // CustomSource 实现基于自定义邮箱列表的取号与收码源。
+// 对共享同一取码 URL 的原邮箱与别名邮箱，自动保证同源串行收码，防止验证码冲突。
 type CustomSource struct {
 	mu      sync.Mutex
 	entries []CustomEntry
-	cursor  int
+	inUse   map[string]bool
 	slots   map[int64]*customSlot
 	nextID  int64
 }
@@ -142,24 +238,50 @@ func NewCustomSource(entries []CustomEntry) *CustomSource {
 	copy(cp, entries)
 	return &CustomSource{
 		entries: cp,
+		inUse:   make(map[string]bool),
 		slots:   make(map[int64]*customSlot),
 	}
 }
 
-// Acquire 从自定义列表中顺序取出一个邮箱，并记录当前已有邮件 ID 避免读到旧验证码。
+// Acquire 从自定义列表中取出一个当前取码 URL 空闲的邮箱，并记录已有邮件 ID 避免读到旧验证码。
 func (cs *CustomSource) Acquire(ctx context.Context) (string, int64, error) {
-	cs.mu.Lock()
-	if cs.cursor >= len(cs.entries) {
+	var entry CustomEntry
+	var oid int64
+	var slot *customSlot
+
+	for {
+		cs.mu.Lock()
+		if len(cs.entries) == 0 {
+			cs.mu.Unlock()
+			return "", 0, errors.New("自定义邮箱列表已全部取完")
+		}
+		pickIdx := -1
+		for i, cand := range cs.entries {
+			if !cs.inUse[cand.URL] {
+				pickIdx = i
+				break
+			}
+		}
+		if pickIdx >= 0 {
+			entry = cs.entries[pickIdx]
+			cs.entries = append(cs.entries[:pickIdx], cs.entries[pickIdx+1:]...)
+			cs.inUse[entry.URL] = true
+			cs.nextID++
+			oid = cs.nextID
+			slot = &customSlot{entry: entry}
+			cs.slots[oid] = slot
+			cs.mu.Unlock()
+			break
+		}
 		cs.mu.Unlock()
-		return "", 0, errors.New("自定义邮箱列表已全部取完")
+
+		// 剩余邮箱的取码通道均被同源邮箱占用，等待释放后再取
+		select {
+		case <-ctx.Done():
+			return "", 0, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
-	entry := cs.entries[cs.cursor]
-	cs.cursor++
-	cs.nextID++
-	oid := cs.nextID
-	slot := &customSlot{entry: entry}
-	cs.slots[oid] = slot
-	cs.mu.Unlock()
 
 	// 记录当前最新邮件 ID，后续只接收新到达的验证码邮件。
 	snapCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -223,9 +345,18 @@ func (cs *CustomSource) WaitCode(ctx context.Context, order int64, timeout time.
 	return ""
 }
 
-// Done / Cancel / MarkNext 满足 CreditSource 接口（自定义邮箱无需通知接码平台）。
-func (cs *CustomSource) Done(ctx context.Context, order int64)     {}
-func (cs *CustomSource) Cancel(ctx context.Context, order int64)   {}
+func (cs *CustomSource) release(order int64) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if slot := cs.slots[order]; slot != nil && !slot.released {
+		slot.released = true
+		delete(cs.inUse, slot.entry.URL)
+	}
+}
+
+// Done / Cancel 释放同源邮箱占用锁；MarkNext 满足 CreditSource 接口。
+func (cs *CustomSource) Done(ctx context.Context, order int64)     { cs.release(order) }
+func (cs *CustomSource) Cancel(ctx context.Context, order int64)   { cs.release(order) }
 func (cs *CustomSource) MarkNext(ctx context.Context, order int64) {}
 
 type customMessage struct {

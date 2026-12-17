@@ -251,14 +251,15 @@ func (s *Server) handleEventHistory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Count       int    `json:"count"`
-		Threads     int    `json:"threads"`
-		Delay       int    `json:"delay"`
-		Domain      string `json:"domain"`
-		CustomMails string `json:"custom_mails"`
-		SetPassword *bool  `json:"set_password"`
-		EnableMFA   *bool  `json:"enable_mfa"`
-		AutoEnqueue *bool  `json:"auto_enqueue"`
+		Count        int    `json:"count"`
+		Threads      int    `json:"threads"`
+		Delay        int    `json:"delay"`
+		Domain       string `json:"domain"`
+		CustomMails  string `json:"custom_mails"`
+		AliasEnabled bool   `json:"alias_enabled"`
+		SetPassword  *bool  `json:"set_password"`
+		EnableMFA    *bool  `json:"enable_mfa"`
+		AutoEnqueue  *bool  `json:"auto_enqueue"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
@@ -297,20 +298,23 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, err)
 			return
 		}
-		customEntries = make([]mailbox.CustomEntry, 0, len(parsed))
-		for _, e := range parsed {
-			if _, ok := existing[strings.ToLower(e.Email)]; ok {
-				skippedExisting++
-				continue
-			}
-			customEntries = append(customEntries, e)
+		aliasCount := 0
+		if in.AliasEnabled {
+			aliasCount = 1
 		}
+		exp := mailbox.ExpandCustomEntries(parsed, aliasCount, existing)
+		customEntries = exp.Expanded
+		skippedExisting = exp.ExistingRemoved
 		if len(customEntries) == 0 {
-			writeErr(w, http.StatusBadRequest, "导入的自定义邮箱均已在库中，无需重复开户")
+			writeErr(w, http.StatusBadRequest, "导入的自定义邮箱（含别名）均已在库中，无需重复开户")
 			return
 		}
-		if skippedExisting > 0 && s.Hub != nil {
-			s.Hub.Logf("自定义邮箱已自动跳过 %d 条在库账号，剩余 %d 条可用", skippedExisting, len(customEntries))
+		if s.Hub != nil {
+			if in.AliasEnabled {
+				s.Hub.Logf("自定义邮箱裂变已开启：原邮箱 %d + 别名 %d = 共 %d 条可用（跳过在库 %d）", exp.OrigAvailable, exp.AliasAvailable, len(customEntries), skippedExisting)
+			} else if skippedExisting > 0 {
+				s.Hub.Logf("自定义邮箱已自动跳过 %d 条在库账号，剩余 %d 条可用", skippedExisting, len(customEntries))
+			}
 		}
 	}
 
@@ -343,7 +347,8 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCustomCheck(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		CustomMails string `json:"custom_mails"`
+		CustomMails  string `json:"custom_mails"`
+		AliasEnabled bool   `json:"alias_enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
@@ -355,24 +360,25 @@ func (s *Server) handleCustomCheck(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	kept := make([]mailbox.CustomEntry, 0, len(entries))
-	lines := make([]string, 0, len(entries))
-	existingRemoved := 0
-	for _, e := range entries {
-		if _, ok := existing[strings.ToLower(e.Email)]; ok {
-			existingRemoved++
-			continue
-		}
-		kept = append(kept, e)
+	aliasCount := 0
+	if in.AliasEnabled {
+		aliasCount = 1
+	}
+	exp := mailbox.ExpandCustomEntries(entries, aliasCount, existing)
+	lines := make([]string, 0, len(exp.KeptBase))
+	for _, e := range exp.KeptBase {
 		lines = append(lines, e.Email+"----"+e.URL)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"valid":            len(entries),
 		"dup_removed":      dupCount,
-		"existing_removed": existingRemoved,
+		"existing_removed": exp.ExistingRemoved,
 		"invalid_removed":  invalidCount,
-		"remaining":        len(kept),
+		"orig_available":   exp.OrigAvailable,
+		"alias_available":  exp.AliasAvailable,
+		"remaining":        len(exp.Expanded),
+		"base_remaining":   len(exp.KeptBase),
 		"cleaned_text":     strings.Join(lines, "\n"),
 	})
 }

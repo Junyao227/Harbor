@@ -9,6 +9,8 @@ type Region = { code: string; zh: string; en: string }
 
 const form = ref({ count: 1, threads: 1, delay: 5, domain: 'icloud.com', auto_enqueue: true })
 const customMails = ref(localStorage.getItem('harbor_custom_mails') || '')
+const aliasEnabled = ref(localStorage.getItem('harbor_alias_enabled') === '1')
+const customAvailStats = ref<{ orig: number; alias: number; total: number } | null>(null)
 const customCleanInfo = ref('')
 const customCleaning = ref(false)
 let customCleanTimer: number | undefined
@@ -56,6 +58,7 @@ async function cleanCustomMails(manual = false) {
   const raw = customMails.value
   if (!raw.trim()) {
     customCleanInfo.value = ''
+    customAvailStats.value = null
     return
   }
   if (customCleaning.value) return
@@ -64,7 +67,7 @@ async function cleanCustomMails(manual = false) {
     const r = await fetch('/api/run/custom-check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ custom_mails: raw }),
+      body: JSON.stringify({ custom_mails: raw, alias_enabled: aliasEnabled.value }),
     })
     if (!r.ok) return
     const j = await r.json()
@@ -72,6 +75,9 @@ async function cleanCustomMails(manual = false) {
     const exist = Number(j.existing_removed || 0)
     const inv = Number(j.invalid_removed || 0)
     const rem = Number(j.remaining || 0)
+    const orig = Number(j.orig_available ?? rem)
+    const alias = Number(j.alias_available ?? 0)
+    customAvailStats.value = { orig, alias, total: rem }
     if (dup > 0 || exist > 0 || inv > 0 || (typeof j.cleaned_text === 'string' && j.cleaned_text !== raw.trim())) {
       if (customMails.value === raw && typeof j.cleaned_text === 'string') {
         customMails.value = j.cleaned_text
@@ -116,6 +122,19 @@ watch(customMails, (val) => {
   }
   if (isCustomDomain.value) {
     scheduleCustomClean()
+  }
+})
+
+watch(aliasEnabled, (val) => {
+  try {
+    localStorage.setItem('harbor_alias_enabled', val ? '1' : '0')
+  } catch {
+    /* 忽略 */
+  }
+  if (isCustomDomain.value && customMails.value.trim()) {
+    void cleanCustomMails(false)
+  } else {
+    customAvailStats.value = null
   }
 })
 
@@ -205,7 +224,7 @@ async function start() {
   }
   clearLogs()
   const payload = isCustomDomain.value
-    ? { ...form.value, custom_mails: customMails.value }
+    ? { ...form.value, custom_mails: customMails.value, alias_enabled: aliasEnabled.value }
     : form.value
   const r = await fetch('/api/run/start', { method: 'POST', body: JSON.stringify(payload) })
   if (!r.ok) {
@@ -293,8 +312,16 @@ onMounted(() => {
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px">
         <label class="f" style="margin: 0">
           自定义邮箱导入（不走 smsbower，每行一条：邮箱----取码链接）
-          <span class="tag" :class="{ ok: parsedCustomCount > 0 }" style="margin-left: 8px">
-            可用 {{ parsedCustomCount }} 条
+          <span class="tag" :class="{ ok: (customAvailStats ? customAvailStats.total : parsedCustomCount) > 0 }" style="margin-left: 8px">
+            <template v-if="aliasEnabled && customAvailStats">
+              可用 {{ customAvailStats.total }} 条（原 {{ customAvailStats.orig }} + 别名 {{ customAvailStats.alias }}）
+            </template>
+            <template v-else-if="aliasEnabled">
+              可用 {{ parsedCustomCount * 2 }} 条（原 {{ parsedCustomCount }} + 别名 {{ parsedCustomCount }}）
+            </template>
+            <template v-else>
+              可用 {{ customAvailStats ? customAvailStats.total : parsedCustomCount }} 条
+            </template>
           </span>
           <span v-if="customCleanInfo" class="muted" style="margin-left: 8px; font-size: 12px">
             {{ customCleanInfo }}
@@ -330,6 +357,13 @@ onMounted(() => {
         placeholder="example@icloud.com----https://api.example.com/m?f=html&e=example@icloud.com:token"
         style="width: 100%; box-sizing: border-box; font-family: var(--mono, monospace); font-size: 12px; line-height: 1.5; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line, #2a2d35); background: var(--bg-2, #14161b); color: var(--fg, #e6e8ec); resize: vertical"
       ></textarea>
+      <div class="check" style="margin-top: 8px">
+        <label class="switch">
+          <input v-model="aliasEnabled" type="checkbox" :disabled="stat.running" />
+          <span class="track"></span>
+          <span>开启邮箱裂变（自动为每个邮箱增加 1 个 +别名，同源邮箱自动串行收码防冲突）</span>
+        </label>
+      </div>
     </div>
     <div class="check">
       <label class="switch">

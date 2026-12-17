@@ -87,3 +87,36 @@ func TestCustomSourceAcquireAndWaitCode(t *testing.T) {
 		t.Fatalf("expected 987654, got %q", code)
 	}
 }
+
+func TestExpandCustomEntriesAndAliasSerialization(t *testing.T) {
+	base := []CustomEntry{
+		{Email: "alice@icloud.com", URL: "https://mail.example.com/1"},
+		{Email: "bob@icloud.com", URL: "https://mail.example.com/2"},
+	}
+	// 1) 未在库时：2 个原邮箱 + 2 个别名 = 4 条，且原邮箱排在别名之前
+	res := ExpandCustomEntries(base, 1, map[string]struct{}{})
+	if len(res.Expanded) != 4 || res.OrigAvailable != 2 || res.AliasAvailable != 2 {
+		t.Fatalf("unexpected expand: %+v", res)
+	}
+	if res.Expanded[0].Email != "alice@icloud.com" || res.Expanded[1].Email != "bob@icloud.com" {
+		t.Fatalf("originals should come first: %+v", res.Expanded)
+	}
+	if !strings.HasPrefix(res.Expanded[2].Email, "alice+") || !strings.HasPrefix(res.Expanded[3].Email, "bob+") {
+		t.Fatalf("expected aliases after originals: %+v", res.Expanded)
+	}
+
+	// 2) alice 原邮箱已在库，但 alice 别名未在库 -> 仍保留 alice 原始行供别名使用
+	existing := map[string]struct{}{"alice@icloud.com": {}}
+	res2 := ExpandCustomEntries(base, 1, existing)
+	if len(res2.Expanded) != 3 || res2.OrigAvailable != 1 || res2.AliasAvailable != 2 || len(res2.KeptBase) != 2 {
+		t.Fatalf("unexpected expand with partial existing: %+v", res2)
+	}
+
+	// 3) alice 原邮箱和别名都在库 -> 移除 alice 原始行
+	existing[strings.ToLower(MakeAliasEmail("alice@icloud.com", 1))] = struct{}{}
+	res3 := ExpandCustomEntries(base, 1, existing)
+	if len(res3.Expanded) != 2 || len(res3.KeptBase) != 1 || res3.KeptBase[0].Email != "bob@icloud.com" {
+		t.Fatalf("unexpected expand with fully used alice: %+v", res3)
+	}
+}
+
