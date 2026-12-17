@@ -62,6 +62,7 @@ func New(s *Server) http.Handler {
 		api.Get("/regions", s.handleRegions)
 		api.Post("/run/start", s.handleRunStart)
 		api.Post("/run/stop", s.handleRunStop)
+		api.Post("/run/custom-check", s.handleCustomCheck)
 		api.Get("/run/stat", s.handleRunStat)
 		api.Get("/run/items", s.handleRunItems)
 
@@ -284,11 +285,32 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var customEntries []mailbox.CustomEntry
+	var skippedExisting int
 	if isCustom {
-		customEntries = mailbox.ParseCustomList(in.CustomMails)
-		if len(customEntries) == 0 {
+		parsed := mailbox.ParseCustomList(in.CustomMails)
+		if len(parsed) == 0 {
 			writeErr(w, http.StatusBadRequest, "请先在自定义邮箱输入框中导入至少一条有效记录（格式：邮箱----取码链接）")
 			return
+		}
+		existing, err := s.Store.AllAccountEmails(r.Context())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		customEntries = make([]mailbox.CustomEntry, 0, len(parsed))
+		for _, e := range parsed {
+			if _, ok := existing[strings.ToLower(e.Email)]; ok {
+				skippedExisting++
+				continue
+			}
+			customEntries = append(customEntries, e)
+		}
+		if len(customEntries) == 0 {
+			writeErr(w, http.StatusBadRequest, "导入的自定义邮箱均已在库中，无需重复开户")
+			return
+		}
+		if skippedExisting > 0 && s.Hub != nil {
+			s.Hub.Logf("自定义邮箱已自动跳过 %d 条在库账号，剩余 %d 条可用", skippedExisting, len(customEntries))
 		}
 	}
 
@@ -316,7 +338,43 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": cfg.Count})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": cfg.Count, "skipped_existing": skippedExisting})
+}
+
+func (s *Server) handleCustomCheck(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CustomMails string `json:"custom_mails"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	entries, dupCount, invalidCount := mailbox.ParseCustomListDetailed(in.CustomMails)
+	existing, err := s.Store.AllAccountEmails(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	kept := make([]mailbox.CustomEntry, 0, len(entries))
+	lines := make([]string, 0, len(entries))
+	existingRemoved := 0
+	for _, e := range entries {
+		if _, ok := existing[strings.ToLower(e.Email)]; ok {
+			existingRemoved++
+			continue
+		}
+		kept = append(kept, e)
+		lines = append(lines, e.Email+"----"+e.URL)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"valid":            len(entries),
+		"dup_removed":      dupCount,
+		"existing_removed": existingRemoved,
+		"invalid_removed":  invalidCount,
+		"remaining":        len(kept),
+		"cleaned_text":     strings.Join(lines, "\n"),
+	})
 }
 
 func (s *Server) handleRunStop(w http.ResponseWriter, r *http.Request) {

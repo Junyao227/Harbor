@@ -9,6 +9,9 @@ type Region = { code: string; zh: string; en: string }
 
 const form = ref({ count: 1, threads: 1, delay: 5, domain: 'icloud.com', auto_enqueue: true })
 const customMails = ref(localStorage.getItem('harbor_custom_mails') || '')
+const customCleanInfo = ref('')
+const customCleaning = ref(false)
+let customCleanTimer: number | undefined
 const { stat, items, logs, balance } = useLive()
 const err = ref('')
 const region = ref('RAND')
@@ -49,22 +52,88 @@ const parsedCustomCount = computed(() => {
   return seen.size
 })
 
+async function cleanCustomMails(manual = false) {
+  const raw = customMails.value
+  if (!raw.trim()) {
+    customCleanInfo.value = ''
+    return
+  }
+  if (customCleaning.value) return
+  customCleaning.value = true
+  try {
+    const r = await fetch('/api/run/custom-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom_mails: raw }),
+    })
+    if (!r.ok) return
+    const j = await r.json()
+    const dup = Number(j.dup_removed || 0)
+    const exist = Number(j.existing_removed || 0)
+    const inv = Number(j.invalid_removed || 0)
+    const rem = Number(j.remaining || 0)
+    if (dup > 0 || exist > 0 || inv > 0 || (typeof j.cleaned_text === 'string' && j.cleaned_text !== raw.trim())) {
+      if (customMails.value === raw && typeof j.cleaned_text === 'string') {
+        customMails.value = j.cleaned_text
+        try {
+          localStorage.setItem('harbor_custom_mails', j.cleaned_text)
+        } catch {
+          /* 忽略 */
+        }
+      }
+    }
+    const notes: string[] = []
+    if (dup > 0) notes.push(`去重 ${dup}`)
+    if (exist > 0) notes.push(`移除在库 ${exist}`)
+    if (inv > 0) notes.push(`忽略无效 ${inv}`)
+    if (notes.length) {
+      customCleanInfo.value = '已自动' + notes.join(' · ')
+    } else if (manual) {
+      customCleanInfo.value = '无重复或在库账号'
+    }
+    if (rem > 0 && form.value.count > rem) {
+      form.value.count = rem
+    }
+  } catch {
+    /* 忽略 */
+  } finally {
+    customCleaning.value = false
+  }
+}
+
+function scheduleCustomClean() {
+  if (customCleanTimer) window.clearTimeout(customCleanTimer)
+  customCleanTimer = window.setTimeout(() => {
+    if (isCustomDomain.value) void cleanCustomMails(false)
+  }, 450)
+}
+
 watch(customMails, (val) => {
   try {
     localStorage.setItem('harbor_custom_mails', val)
   } catch {
     /* 忽略 */
   }
-  if (isCustomDomain.value && parsedCustomCount.value > 0) {
-    form.value.count = parsedCustomCount.value
+  if (isCustomDomain.value) {
+    scheduleCustomClean()
   }
 })
 
 watch(
   () => form.value.domain,
   (d) => {
-    if (d === 'custom' && parsedCustomCount.value > 0) {
-      form.value.count = parsedCustomCount.value
+    if (d === 'custom' && customMails.value.trim()) {
+      void cleanCustomMails(false)
+    }
+  },
+)
+
+watch(
+  () => [stat.value.ok, stat.value.running] as const,
+  ([ok, running], [prevOk, prevRunning]) => {
+    if (!isCustomDomain.value || !customMails.value.trim()) return
+    if (ok > (prevOk || 0) || (prevRunning && !running)) {
+      void cleanCustomMails(false)
     }
   },
 )
@@ -154,6 +223,9 @@ async function stop() {
 onMounted(() => {
   ensureLive()
   loadRegion()
+  if (isCustomDomain.value && customMails.value.trim()) {
+    void cleanCustomMails(false)
+  }
 })
 </script>
 
@@ -218,23 +290,38 @@ onMounted(() => {
       </div>
     </div>
     <div v-if="isCustomDomain" style="margin-top: 12px">
-      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px">
         <label class="f" style="margin: 0">
           自定义邮箱导入（不走 smsbower，每行一条：邮箱----取码链接）
           <span class="tag" :class="{ ok: parsedCustomCount > 0 }" style="margin-left: 8px">
-            已识别 {{ parsedCustomCount }} 条
+            可用 {{ parsedCustomCount }} 条
+          </span>
+          <span v-if="customCleanInfo" class="muted" style="margin-left: 8px; font-size: 12px">
+            {{ customCleanInfo }}
           </span>
         </label>
-        <button
-          v-if="customMails"
-          type="button"
-          class="btn-plain"
-          style="padding: 2px 10px; font-size: 12px"
-          :disabled="stat.running"
-          @click="customMails = ''"
-        >
-          清空
-        </button>
+        <div style="display: flex; align-items: center; gap: 6px">
+          <button
+            v-if="customMails"
+            type="button"
+            class="btn-plain"
+            style="padding: 2px 10px; font-size: 12px"
+            :disabled="stat.running || customCleaning"
+            @click="cleanCustomMails(true)"
+          >
+            {{ customCleaning ? '过滤中…' : '去重/过滤在库' }}
+          </button>
+          <button
+            v-if="customMails"
+            type="button"
+            class="btn-plain"
+            style="padding: 2px 10px; font-size: 12px"
+            :disabled="stat.running"
+            @click="customMails = ''; customCleanInfo = ''"
+          >
+            清空
+          </button>
+        </div>
       </div>
       <textarea
         v-model="customMails"

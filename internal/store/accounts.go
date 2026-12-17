@@ -121,3 +121,23 @@ func (s *Store) AllIDs(ctx context.Context, kind, q string) ([]int64, error) {
 	}
 	return out, rows.Err()
 }
+
+// AllAccountEmails 返回库中全部账号邮箱（小写集合），用于自定义邮箱去重与在库过滤。
+func (s *Store) AllAccountEmails(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(email) FROM accounts`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]struct{})
+	for rows.Next() {
+		var em string
+		if err := rows.Scan(&em); err != nil {
+			return nil, err
+		}
+		if em != "" {
+			out[em] = struct{}{}
+		}
+	}
+	return out, rows.Err()
+}

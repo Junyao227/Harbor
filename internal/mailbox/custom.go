@@ -30,12 +30,18 @@ var (
 	wsRe          = regexp.MustCompile(`\s+`)
 )
 
-// ParseCustomList 解析多行自定义邮箱文本。
+// ParseCustomList 解析多行自定义邮箱文本（自动去重）。
+func ParseCustomList(raw string) []CustomEntry {
+	entries, _, _ := ParseCustomListDetailed(raw)
+	return entries
+}
+
+// ParseCustomListDetailed 解析多行自定义邮箱文本，同时统计重复行与无效行数量。
 // 支持：
 //   - email----https://...
 //   - email|https://...  /  email,https://...  /  email https://...
 //   - 仅链接 https://api.wdmail.top/m?f=html&e=email:pass（自动从 e 参数提取邮箱）
-func ParseCustomList(raw string) []CustomEntry {
+func ParseCustomListDetailed(raw string) (entries []CustomEntry, dupCount int, invalidCount int) {
 	lines := strings.Split(raw, "\n")
 	seen := make(map[string]struct{}, len(lines))
 	out := make([]CustomEntry, 0, len(lines))
@@ -68,16 +74,18 @@ func ParseCustomList(raw string) []CustomEntry {
 			email = extractEmailFromURL(rawURL)
 		}
 		if email == "" || !strings.Contains(email, "@") || (!strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://")) {
+			invalidCount++
 			continue
 		}
 		key := strings.ToLower(email)
 		if _, dup := seen[key]; dup {
+			dupCount++
 			continue
 		}
 		seen[key] = struct{}{}
 		out = append(out, CustomEntry{Email: email, URL: rawURL})
 	}
-	return out
+	return out, dupCount, invalidCount
 }
 
 func extractEmailFromURL(rawURL string) string {
