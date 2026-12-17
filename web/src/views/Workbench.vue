@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import RegionSelect from '../components/RegionSelect.vue'
 import { tf, regionLabel } from '../i18n'
@@ -8,11 +8,66 @@ import { ensureLive, loadBalance, useLive, clearLogs } from '../live'
 type Region = { code: string; zh: string; en: string }
 
 const form = ref({ count: 1, threads: 1, delay: 5, domain: 'icloud.com', auto_enqueue: true })
+const customMails = ref(localStorage.getItem('harbor_custom_mails') || '')
 const { stat, items, logs, balance } = useLive()
 const err = ref('')
 const region = ref('RAND')
 const regions = ref<Region[]>([])
 const regionBusy = ref(false)
+
+const isCustomDomain = computed(() => form.value.domain === 'custom')
+const parsedCustomCount = computed(() => {
+  const seen = new Set<string>()
+  for (const rawLine of customMails.value.split('\n')) {
+    const s = rawLine.trim()
+    if (!s || s.startsWith('#')) continue
+    let email = ''
+    let url = ''
+    if (s.includes('----')) {
+      const idx = s.indexOf('----')
+      email = s.slice(0, idx).trim()
+      url = s.slice(idx + 4).trim()
+    } else if (s.includes('|')) {
+      const idx = s.indexOf('|')
+      email = s.slice(0, idx).trim()
+      url = s.slice(idx + 1).trim()
+    } else if (/^https?:\/\//i.test(s)) {
+      url = s
+      const m = s.match(/[?&](?:e|email)=([^&]+)/i)
+      if (m) email = decodeURIComponent(m[1]).split(':')[0].trim()
+    } else {
+      const parts = s.replace(/,/g, ' ').split(/\s+/).filter(Boolean)
+      if (parts.length >= 2) {
+        email = parts[0].trim()
+        url = parts[1].trim()
+      }
+    }
+    if (email.includes('@') && /^https?:\/\//i.test(url)) {
+      seen.add(email.toLowerCase())
+    }
+  }
+  return seen.size
+})
+
+watch(customMails, (val) => {
+  try {
+    localStorage.setItem('harbor_custom_mails', val)
+  } catch {
+    /* 忽略 */
+  }
+  if (isCustomDomain.value && parsedCustomCount.value > 0) {
+    form.value.count = parsedCustomCount.value
+  }
+})
+
+watch(
+  () => form.value.domain,
+  (d) => {
+    if (d === 'custom' && parsedCustomCount.value > 0) {
+      form.value.count = parsedCustomCount.value
+    }
+  },
+)
 
 const canStart = computed(() => !stat.value.running)
 
@@ -75,8 +130,15 @@ async function changeRegion(code?: string) {
 
 async function start() {
   err.value = ''
+  if (isCustomDomain.value && parsedCustomCount.value === 0) {
+    err.value = '请先在下方输入框中导入至少一条有效邮箱（格式：邮箱----取码链接）'
+    return
+  }
   clearLogs()
-  const r = await fetch('/api/run/start', { method: 'POST', body: JSON.stringify(form.value) })
+  const payload = isCustomDomain.value
+    ? { ...form.value, custom_mails: customMails.value }
+    : form.value
+  const r = await fetch('/api/run/start', { method: 'POST', body: JSON.stringify(payload) })
   if (!r.ok) {
     const j = await r.json().catch(() => ({}))
     err.value = j.error ?? tf('work.startFailed', {})
@@ -136,9 +198,10 @@ onMounted(() => {
       <div>
         <label class="f">{{ tf('work.domain', {}) }}</label>
         <select v-model="form.domain">
-          <option>icloud.com</option>
-          <option>gmail.com</option>
-          <option>outlook.com</option>
+          <option value="icloud.com">icloud.com</option>
+          <option value="gmail.com">gmail.com</option>
+          <option value="outlook.com">outlook.com</option>
+          <option value="custom">自定义邮箱</option>
         </select>
       </div>
       <div>
@@ -153,6 +216,33 @@ onMounted(() => {
           @select="changeRegion"
         />
       </div>
+    </div>
+    <div v-if="isCustomDomain" style="margin-top: 12px">
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px">
+        <label class="f" style="margin: 0">
+          自定义邮箱导入（不走 smsbower，每行一条：邮箱----取码链接）
+          <span class="tag" :class="{ ok: parsedCustomCount > 0 }" style="margin-left: 8px">
+            已识别 {{ parsedCustomCount }} 条
+          </span>
+        </label>
+        <button
+          v-if="customMails"
+          type="button"
+          class="btn-plain"
+          style="padding: 2px 10px; font-size: 12px"
+          :disabled="stat.running"
+          @click="customMails = ''"
+        >
+          清空
+        </button>
+      </div>
+      <textarea
+        v-model="customMails"
+        rows="4"
+        :disabled="stat.running"
+        placeholder="example@icloud.com----https://api.example.com/m?f=html&e=example@icloud.com:token"
+        style="width: 100%; box-sizing: border-box; font-family: var(--mono, monospace); font-size: 12px; line-height: 1.5; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line, #2a2d35); background: var(--bg-2, #14161b); color: var(--fg, #e6e8ec); resize: vertical"
+      ></textarea>
     </div>
     <div class="check">
       <label class="switch">

@@ -20,6 +20,7 @@ type Config struct {
 	Threads     int
 	Delay       time.Duration
 	Domain      string
+	CustomMails []mailbox.CustomEntry
 	SetPassword bool
 	EnableMFA   bool
 	AutoEnqueue bool
@@ -92,6 +93,25 @@ func (m *MailboxSource) Cancel(ctx context.Context, order int64) { m.C.Status(ct
 // MarkNext 等下一条验证码。
 func (m *MailboxSource) MarkNext(ctx context.Context, order int64) { m.C.Status(ctx, order, 5) }
 
+// CustomMailboxSource 适配自定义邮箱列表作为 CreditSource。
+type CustomMailboxSource struct{ C *mailbox.CustomSource }
+
+// Acquire 从自定义列表取出一个邮箱。
+func (c *CustomMailboxSource) Acquire(ctx context.Context) (Credit, error) {
+	email, order, err := c.C.Acquire(ctx)
+	return Credit{Email: email, Order: order}, err
+}
+
+// WaitCode 轮询自定义邮箱 API 等待验证码。
+func (c *CustomMailboxSource) WaitCode(ctx context.Context, order int64, timeout time.Duration) string {
+	return c.C.WaitCode(ctx, order, timeout)
+}
+
+// Done / Cancel / MarkNext 自定义邮箱无需通知第三方接码平台。
+func (c *CustomMailboxSource) Done(ctx context.Context, order int64)     { c.C.Done(ctx, order) }
+func (c *CustomMailboxSource) Cancel(ctx context.Context, order int64)   { c.C.Cancel(ctx, order) }
+func (c *CustomMailboxSource) MarkNext(ctx context.Context, order int64) { c.C.MarkNext(ctx, order) }
+
 // Runner 跑一批任务。
 type Runner struct {
 	Store  *store.Store
@@ -111,6 +131,7 @@ type Runner struct {
 	stats       Stats
 	items       []Item
 	accounts    []string
+	runSource   CreditSource
 	stop        bool
 	runID       int64
 	started     time.Time
@@ -194,6 +215,12 @@ func (r *Runner) Start(cfg Config) error {
 	r.stats = Stats{Running: true, Total: cfg.Count}
 	r.items = make([]Item, 0, cfg.Count)
 	r.stop = false
+	r.consecutive = 0
+	if len(cfg.CustomMails) > 0 {
+		r.runSource = &CustomMailboxSource{C: mailbox.NewCustomSource(cfg.CustomMails)}
+	} else {
+		r.runSource = nil
+	}
 	r.started = time.Now()
 	r.done = make(chan struct{})
 	r.mu.Unlock()
@@ -207,7 +234,11 @@ func (r *Runner) Start(cfg Config) error {
 	r.runID = runID
 	r.mu.Unlock()
 
-	r.Hub.Logf("开工，共 %d 单，并发 %d，间隔 %s", cfg.Count, cfg.Threads, cfg.Delay)
+	if len(cfg.CustomMails) > 0 {
+		r.Hub.Logf("开工（自定义邮箱），共 %d 单，并发 %d，间隔 %s", cfg.Count, cfg.Threads, cfg.Delay)
+	} else {
+		r.Hub.Logf("开工，共 %d 单，并发 %d，间隔 %s", cfg.Count, cfg.Threads, cfg.Delay)
+	}
 	r.publishStats()
 
 	pending := make(chan int, cfg.Count)
@@ -303,6 +334,7 @@ func (r *Runner) publishStats() {
 func (r *Runner) finish() {
 	r.mu.Lock()
 	r.stats.Running = false
+	r.runSource = nil
 	runID := r.runID
 	ok, fail := r.stats.OK, r.stats.Fail
 	r.mu.Unlock()
@@ -327,6 +359,11 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 
 	// 2. 用这个出口取号
 	src := r.Source
+	if src == nil {
+		r.mu.Lock()
+		src = r.runSource
+		r.mu.Unlock()
+	}
 	if src == nil {
 		src = &MailboxSource{C: mailbox.New(cfg.APIKey, cfg.Domain, "")}
 	}

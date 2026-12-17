@@ -17,6 +17,7 @@ import (
 
 	"github.com/chixi/harbor/internal/config"
 	"github.com/chixi/harbor/internal/events"
+	"github.com/chixi/harbor/internal/mailbox"
 	"github.com/chixi/harbor/internal/mfa"
 	"github.com/chixi/harbor/internal/netx"
 	"github.com/chixi/harbor/internal/pricing"
@@ -253,6 +254,7 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		Threads     int    `json:"threads"`
 		Delay       int    `json:"delay"`
 		Domain      string `json:"domain"`
+		CustomMails string `json:"custom_mails"`
 		SetPassword *bool  `json:"set_password"`
 		EnableMFA   *bool  `json:"enable_mfa"`
 		AutoEnqueue *bool  `json:"auto_enqueue"`
@@ -266,15 +268,36 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if st.APIKey == "" || st.Proxy == "" {
-		writeErr(w, http.StatusBadRequest, "还没填 API Key 或代理，先去设置页")
-		return
+	domain := firstNonEmpty(in.Domain, st.Domain)
+	isCustom := strings.EqualFold(strings.TrimSpace(domain), "custom")
+
+	if isCustom {
+		if st.Proxy == "" {
+			writeErr(w, http.StatusBadRequest, "还没填代理，先去设置页")
+			return
+		}
+	} else {
+		if st.APIKey == "" || st.Proxy == "" {
+			writeErr(w, http.StatusBadRequest, "还没填 API Key 或代理，先去设置页")
+			return
+		}
 	}
+
+	var customEntries []mailbox.CustomEntry
+	if isCustom {
+		customEntries = mailbox.ParseCustomList(in.CustomMails)
+		if len(customEntries) == 0 {
+			writeErr(w, http.StatusBadRequest, "请先在自定义邮箱输入框中导入至少一条有效记录（格式：邮箱----取码链接）")
+			return
+		}
+	}
+
 	cfg := runner.Config{
 		Count:       in.Count,
 		Threads:     in.Threads,
 		Delay:       time.Duration(in.Delay) * time.Second,
-		Domain:      firstNonEmpty(in.Domain, st.Domain),
+		Domain:      domain,
+		CustomMails: customEntries,
 		SetPassword: pickBool(in.SetPassword, st.AddPassword),
 		EnableMFA:   pickBool(in.EnableMFA, st.AddMFA),
 		AutoEnqueue: pickBool(in.AutoEnqueue, true),
@@ -282,14 +305,18 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		Proxy:       st.Proxy,
 		Region:      st.Region,
 	}
-	if cfg.Count < 1 {
+	if isCustom {
+		if cfg.Count < 1 || cfg.Count > len(customEntries) {
+			cfg.Count = len(customEntries)
+		}
+	} else if cfg.Count < 1 {
 		cfg.Count = 1
 	}
 	if err := s.Runner.Start(cfg); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": cfg.Count})
 }
 
 func (s *Server) handleRunStop(w http.ResponseWriter, r *http.Request) {
