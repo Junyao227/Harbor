@@ -119,4 +119,3 @@ func TestExpandCustomEntriesAndAliasSerialization(t *testing.T) {
 		t.Fatalf("unexpected expand with fully used alice: %+v", res3)
 	}
 }
-

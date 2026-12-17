@@ -81,4 +81,5 @@ jobs:
           files: |
             dist/harbor
             dist/harbor.service
+            sidecar/oauth_api.py
           generate_release_notes: true

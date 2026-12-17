@@ -30,7 +30,7 @@ from curl_cffi import requests as cf_requests
 DB = os.environ.get("HARBOR_DB", "/opt/harbor/data/harbor.db")
 VERSION_FILE = os.environ.get("HARBOR_VERSION_FILE", "/opt/harbor/data/version.json")
 GITHUB_REPO = os.environ.get("HARBOR_GITHUB_REPO", "chixiaotao-Exm/Harbor")
-DEFAULT_VERSION = "v1.2.2"
+DEFAULT_VERSION = "v1.2.3"
 
 _UPDATE_CACHE = {"at": 0.0, "data": None}
 _UPDATE_LOCK = threading.Lock()
@@ -1045,70 +1045,62 @@ def check_github_update(force=False):
 
     local = _read_local_version()
     cur_ver = local.get("version") or DEFAULT_VERSION
-    cur_sha = (local.get("commit") or "")[:8]
 
     hdr = {"User-Agent": "Harbor-Updater", "Accept": "application/vnd.github+json"}
     latest_tag = ""
-    release_url = f"https://github.com/{GITHUB_REPO}"
+    release_name = ""
+    release_url = f"https://github.com/{GITHUB_REPO}/releases"
     release_notes = ""
     asset_url = ""
-    latest_sha = ""
-    commit_msg = ""
+    sidecar_asset_url = ""
     error_msg = ""
 
     try:
-        # 1. Check latest GitHub Release
+        # Only check GitHub Releases (/releases/latest)
         rr = cf_requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", headers=hdr, timeout=12)
         if rr.status_code == 200:
             rj = rr.json() or {}
             latest_tag = str(rj.get("tag_name") or "").strip()
+            release_name = str(rj.get("name") or latest_tag).strip()
             release_url = str(rj.get("html_url") or release_url)
-            release_notes = str(rj.get("body") or "")[:300]
+            release_notes = str(rj.get("body") or "")[:400]
             for a in (rj.get("assets") or []):
                 aname = str(a.get("name") or "").lower()
+                dl = str(a.get("browser_download_url") or "")
+                if not dl:
+                    continue
                 if ("linux" in aname and "amd64" in aname) or aname == "harbor":
-                    asset_url = str(a.get("browser_download_url") or "")
-                    break
-
-        # 2. Fallback to latest tag if no release published yet
-        if not latest_tag:
-            rt = cf_requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/tags?per_page=1", headers=hdr, timeout=12)
-            if rt.status_code == 200:
-                tj = rt.json() or []
-                if isinstance(tj, list) and tj and isinstance(tj[0], dict):
-                    latest_tag = str(tj[0].get("name") or "").strip()
-
-        # 3. Check latest main commit
-        rc = cf_requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/commits/main", headers=hdr, timeout=12)
-        if rc.status_code == 200:
-            cj = rc.json() or {}
-            latest_sha = str(cj.get("sha") or "")[:8]
-            commit_msg = str(((cj.get("commit") or {}).get("message") or "")).splitlines()[0][:120]
+                    asset_url = dl
+                elif aname == "oauth_api.py":
+                    sidecar_asset_url = dl
+        elif rr.status_code == 404:
+            error_msg = "暂无已发布的 GitHub Release"
+        else:
+            error_msg = f"GitHub Releases 查询失败 (HTTP {rr.status_code})"
     except Exception as e:
         error_msg = _clean_exc_msg(e)
 
-    # First-run bootstrap: record current main sha if local commit was never saved
-    if not cur_sha and latest_sha and not error_msg:
-        _write_local_version(cur_ver, latest_sha)
-        cur_sha = latest_sha
+    has_update = bool(latest_tag and _parse_semver(latest_tag) > _parse_semver(cur_ver)) and not error_msg
+    latest_display = latest_tag or cur_ver
+    summary_line = release_name
+    if release_notes:
+        first_line = next((ln.strip("# ").strip() for ln in release_notes.splitlines() if ln.strip()), "")
+        if first_line:
+            summary_line = f"{latest_tag}: {first_line}"[:120]
 
-    has_tag_update = bool(latest_tag and _parse_semver(latest_tag) > _parse_semver(cur_ver))
-    has_commit_update = bool(latest_sha and cur_sha and latest_sha != cur_sha)
-    has_update = (has_tag_update or has_commit_update) and not error_msg
-
-    latest_display = latest_tag if has_tag_update else (f"{cur_ver} ({latest_sha})" if has_commit_update else cur_ver)
     res = {
         "ok": not bool(error_msg),
         "repo": GITHUB_REPO,
         "current_version": cur_ver,
-        "current_commit": cur_sha,
+        "current_commit": "",
         "latest_version": latest_tag or cur_ver,
         "latest_display": latest_display,
-        "latest_commit": latest_sha,
-        "commit_msg": commit_msg,
+        "latest_commit": "",
+        "commit_msg": summary_line,
         "release_url": release_url,
         "release_notes": release_notes,
         "asset_url": asset_url,
+        "sidecar_asset_url": sidecar_asset_url,
         "has_update": has_update,
         "checked_at": int(now),
         "error": error_msg,
@@ -1123,25 +1115,33 @@ def check_github_update(force=False):
 def _do_apply_update():
     global _UPDATE_STATE
     try:
-        _UPDATE_STATE = {"running": True, "ok": None, "stage": "checking", "message": "正在从 GitHub 检查最新版本…", "updated_at": int(time.time())}
+        _UPDATE_STATE = {"running": True, "ok": None, "stage": "checking", "message": "正在从 GitHub Releases 检查最新版本…", "updated_at": int(time.time())}
         info = check_github_update(force=True)
         if not info.get("ok"):
-            raise RuntimeError(info.get("error") or "无法连接 GitHub")
+            raise RuntimeError(info.get("error") or "无法连接 GitHub Releases")
+
+        rel_ver = info.get("latest_version") or ""
+        cur_ver = info.get("current_version") or DEFAULT_VERSION
+        if not rel_ver or _parse_semver(rel_ver) <= _parse_semver(cur_ver):
+            _UPDATE_STATE = {
+                "running": False,
+                "ok": True,
+                "stage": "done",
+                "message": f"当前已是最新版本 ({cur_ver})",
+                "updated_at": int(time.time()),
+            }
+            return
 
         ts = time.strftime("%Y%m%d-%H%M%S")
         bak_dir = f"/opt/harbor/backup/update-{ts}"
         os.makedirs(bak_dir, exist_ok=True)
 
-        # 1. Backup & update sidecar oauth_api.py from GitHub main
+        # 1. Backup & update sidecar oauth_api.py from the Release asset (or release tag source)
         _UPDATE_STATE["stage"] = "download_sidecar"
-        _UPDATE_STATE["message"] = "正在拉取最新 OAuth 边车代码…"
-        raw_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/sidecar/oauth_api.py"
-        downloaded_ver = ""
-        r = cf_requests.get(raw_url, headers={"User-Agent": "Harbor-Updater"}, timeout=25)
+        _UPDATE_STATE["message"] = f"正在下载 OAuth 边车 ({rel_ver})…"
+        sidecar_url = info.get("sidecar_asset_url") or f"https://raw.githubusercontent.com/{GITHUB_REPO}/{rel_ver}/sidecar/oauth_api.py"
+        r = cf_requests.get(sidecar_url, headers={"User-Agent": "Harbor-Updater"}, timeout=30)
         if r.status_code == 200 and len(r.text) > 5000:
-            m_ver = re.search(r'DEFAULT_VERSION\s*=\s*["\']([^"\']+)["\']', r.text)
-            if m_ver:
-                downloaded_ver = m_ver.group(1).strip()
             cur_script = os.path.abspath(__file__)
             shutil.copy2(cur_script, os.path.join(bak_dir, "oauth_api.py"))
             tmp_script = cur_script + ".new"
@@ -1152,17 +1152,15 @@ def _do_apply_update():
                 os.remove(tmp_script)
                 raise RuntimeError(f"新代码语法校验失败: {chk.stderr[:160]}")
             os.replace(tmp_script, cur_script)
-            log(f"已从 GitHub 更新 oauth_api.py (commit={info.get('latest_commit')})")
+            log(f"已从 Release {rel_ver} 更新 oauth_api.py")
 
-        # 2. If GitHub Release has a strictly newer linux-amd64 binary asset, download & swap harbor binary (never downgrade)
+        # 2. Download & swap harbor binary from GitHub Release asset
         asset_url = info.get("asset_url") or ""
-        rel_ver = info.get("latest_version") or ""
-        cur_ver = info.get("current_version") or DEFAULT_VERSION
         restart_harbor = False
-        if asset_url and os.path.exists("/opt/harbor/harbor") and _parse_semver(rel_ver) > _parse_semver(cur_ver):
+        if asset_url and os.path.exists("/opt/harbor/harbor"):
             _UPDATE_STATE["stage"] = "download_binary"
-            _UPDATE_STATE["message"] = f"正在下载发布版二进制 ({info.get('latest_version')})…"
-            rb = cf_requests.get(asset_url, headers={"User-Agent": "Harbor-Updater"}, timeout=90)
+            _UPDATE_STATE["message"] = f"正在下载发布版主程序 ({rel_ver})…"
+            rb = cf_requests.get(asset_url, headers={"User-Agent": "Harbor-Updater"}, timeout=120)
             if rb.status_code == 200 and len(rb.content) > 1000000:
                 shutil.copy2("/opt/harbor/harbor", os.path.join(bak_dir, "harbor"))
                 tmp_bin = "/opt/harbor/harbor.new"
@@ -1171,16 +1169,10 @@ def _do_apply_update():
                 os.chmod(tmp_bin, 0o755)
                 os.replace(tmp_bin, "/opt/harbor/harbor")
                 restart_harbor = True
-                log(f"已更新 Harbor 主二进制至 {info.get('latest_version')}")
+                log(f"已从 Release {rel_ver} 更新 Harbor 主二进制")
 
-        # 3. Record updated version & clear check cache
-        candidates = [
-            info.get("current_version") or DEFAULT_VERSION,
-            info.get("latest_version") or "",
-            downloaded_ver,
-        ]
-        new_ver = max([v for v in candidates if v], key=_parse_semver)
-        _write_local_version(new_ver, info.get("latest_commit") or "")
+        # 3. Record updated Release version & clear check cache
+        _write_local_version(rel_ver, "")
         with _UPDATE_LOCK:
             _UPDATE_CACHE["at"] = 0.0
             _UPDATE_CACHE["data"] = None
@@ -1189,7 +1181,7 @@ def _do_apply_update():
             "running": False,
             "ok": True,
             "stage": "restarting",
-            "message": f"更新完成（{new_ver} · {info.get('latest_commit', '')}），正在重启服务…",
+            "message": f"已更新至 {rel_ver}，正在重启服务…",
             "updated_at": int(time.time()),
         }
         log(_UPDATE_STATE["message"])
