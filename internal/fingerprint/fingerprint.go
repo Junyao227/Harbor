@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	sdkPath    = "/sentinel/20260810913b/sdk.js"
-	sdkBase    = "https://sentinel.openai.com"
-	prefix     = "gAAAAAB"
-	suffix     = "~S"
-	maxTries   = 500000
-	uaTemplate = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.%d.%d Safari/537.36"
+	sdkPath          = "/sentinel/20260810913b/sdk.js"
+	sdkBase          = "https://sentinel.openai.com"
+	prefix           = "gAAAAAB"
+	suffix           = "~S"
+	maxTries         = 500000
+	chromeUATemplate = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.%d.%d Safari/537.36"
+	safariMacUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15"
 )
 
 // SDKURL 是档案里上报的脚本地址。
@@ -41,30 +42,93 @@ type Profile struct {
 	NowBase    float64
 	FirstReq   float64
 	DeviceID   string
+	TZOffset   string
+	TZName     string
+	TLSProfile string // chrome_146 / chrome_150 / chrome_152 / safari_16_0
+	IsSafari   bool
 	Flags      map[string]int
 }
 
+type screenSize struct {
+	W, H int
+}
+
+type tzSpec struct {
+	Offset string
+	Name   string
+}
+
+type localeSpec struct {
+	Languages string
+	Zones     []tzSpec
+}
+
 var (
-	widths    = []int{1280, 1366, 1440, 1536, 1600, 1920, 2560}
-	heights   = []int{720, 768, 800, 864, 900, 1080, 1200, 1440}
-	languages = []string{
-		"en-US,en", "en-GB,en", "en-US,en;q=0.9,zh-CN;q=0.8",
-		"en-CA,en;q=0.9,fr-CA;q=0.8", "de-DE,de;q=0.9,en;q=0.8",
-		"fr-FR,fr;q=0.9,en;q=0.8", "en-AU,en;q=0.9",
+	// 真实 macOS（MacBook Air / Pro / Studio Display）逻辑分辨率成对组合
+	macScreens = []screenSize{
+		{1440, 900},
+		{1470, 956},
+		{1512, 982},
+		{1680, 1050},
+		{1728, 1117},
+		{1920, 1080},
+		{2560, 1440},
 	}
-	screenNames = []string{"serial−[object Serial]", "availWidth", "availTop", "devicePixelRatio"}
+	// 按代理出口国家对齐语言与真实成对时区，避免出现国家/语言/时区自相矛盾
+	regionLocales = map[string]localeSpec{
+		"US": {Languages: "en-US,en;q=0.9", Zones: []tzSpec{{"GMT-0500", "Eastern Standard Time"}, {"GMT-0600", "Central Standard Time"}, {"GMT-0800", "Pacific Standard Time"}}},
+		"CA": {Languages: "en-CA,en;q=0.9,fr-CA;q=0.8", Zones: []tzSpec{{"GMT-0500", "Eastern Standard Time"}, {"GMT-0800", "Pacific Standard Time"}}},
+		"GB": {Languages: "en-GB,en;q=0.9", Zones: []tzSpec{{"GMT+0000", "Greenwich Mean Time"}}},
+		"JP": {Languages: "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7", Zones: []tzSpec{{"GMT+0900", "Japan Standard Time"}}},
+		"BR": {Languages: "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7", Zones: []tzSpec{{"GMT-0300", "Brasilia Standard Time"}}},
+		"DE": {Languages: "de-DE,de;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0100", "Central European Standard Time"}}},
+		"FR": {Languages: "fr-FR,fr;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0100", "Central European Standard Time"}}},
+		"NL": {Languages: "nl-NL,nl;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0100", "Central European Standard Time"}}},
+		"ES": {Languages: "es-ES,es;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0100", "Central European Standard Time"}}},
+		"IT": {Languages: "it-IT,it;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0100", "Central European Standard Time"}}},
+		"AU": {Languages: "en-AU,en;q=0.9", Zones: []tzSpec{{"GMT+1000", "Australian Eastern Standard Time"}}},
+		"SG": {Languages: "en-SG,en;q=0.9,zh-CN;q=0.8", Zones: []tzSpec{{"GMT+0800", "Singapore Standard Time"}}},
+		"HK": {Languages: "zh-HK,zh;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0800", "Hong Kong Standard Time"}}},
+		"TW": {Languages: "zh-TW,zh;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0800", "Taipei Standard Time"}}},
+		"KR": {Languages: "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7", Zones: []tzSpec{{"GMT+0900", "Korean Standard Time"}}},
+		"IN": {Languages: "en-IN,en;q=0.9", Zones: []tzSpec{{"GMT+0530", "India Standard Time"}}},
+		"VN": {Languages: "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7", Zones: []tzSpec{{"GMT+0700", "Indochina Time"}}},
+		"PH": {Languages: "en-PH,en;q=0.9,tl-PH;q=0.8", Zones: []tzSpec{{"GMT+0800", "Philippine Standard Time"}}},
+		"MX": {Languages: "es-MX,es;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT-0600", "Central Standard Time"}}},
+		"AR": {Languages: "es-AR,es;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT-0300", "Argentina Standard Time"}}},
+		"TR": {Languages: "tr-TR,tr;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0300", "Turkey Time"}}},
+		"PL": {Languages: "pl-PL,pl;q=0.9,en;q=0.8", Zones: []tzSpec{{"GMT+0100", "Central European Standard Time"}}},
+	}
+	defaultLocales = []localeSpec{
+		{Languages: "en-US,en;q=0.9", Zones: []tzSpec{{"GMT-0500", "Eastern Standard Time"}, {"GMT-0800", "Pacific Standard Time"}}},
+		{Languages: "en-GB,en;q=0.9", Zones: []tzSpec{{"GMT+0000", "Greenwich Mean Time"}}},
+		{Languages: "en-CA,en;q=0.9,fr-CA;q=0.8", Zones: []tzSpec{{"GMT-0500", "Eastern Standard Time"}}},
+		{Languages: "en-AU,en;q=0.9", Zones: []tzSpec{{"GMT+1000", "Australian Eastern Standard Time"}}},
+	}
+	screenNames = []string{"availWidth", "availTop", "devicePixelRatio", "colorDepth"}
 	globalNames = []string{"location", "onLine", "name", "status"}
 	eventNames  = []string{"resizeTo", "online", "offline", "orientationchange"}
-	zones       = []string{"China Standard Time", "Eastern Standard Time", "Pacific Standard Time", "Central European Summer Time"}
-	offsets     = []string{"GMT-0400", "GMT-0500", "GMT+0800", "GMT+0200"}
 )
 
-// New 造一套随机指纹。
+// New 造一套随机 macOS Chrome 指纹。
 func New() Profile {
+	return NewForRegion("")
+}
+
+// NewForRegion 按出口地区代码（如 BR / JP / US）造一套语言与时区对齐的 macOS Chrome_133 指纹。
+func NewForRegion(region string) Profile {
+	sz := pick(macScreens)
+	cc := strings.ToUpper(strings.TrimSpace(region))
+	loc, ok := regionLocales[cc]
+	if !ok {
+		loc = pick(defaultLocales)
+	}
+	tz := pick(loc.Zones)
+
 	p := Profile{
-		Width:      pick(widths),
-		Height:     pick(heights),
-		Languages:  pick(languages),
+		Width:      sz.W,
+		Height:     sz.H,
+		Languages:  loc.Languages,
 		Webdriver:  pick([]int{4, 6, 8}),
 		ScreenName: pick(screenNames),
 		GlobalName: pick(globalNames),
@@ -73,6 +137,8 @@ func New() Profile {
 		NowBase:    round(randFloat(10000, 40000)),
 		FirstReq:   round(float64(time.Now().UnixMilli()) + randFloat(0, 500)),
 		DeviceID:   uuid(),
+		TZOffset:   tz.Offset,
+		TZName:     tz.Name,
 		Flags: map[string]int{
 			"ai":             1,
 			"cache":          1,
@@ -82,9 +148,30 @@ func New() Profile {
 		},
 	}
 	p.Lang = strings.Split(strings.Split(p.Languages, ",")[0], ";")[0]
-	chrome := 126 + randInt(15)
-	build := 6000 + randInt(900)
-	p.UA = fmt.Sprintf(uaTemplate, chrome, build, 100+randInt(120))
+
+	// 80% macOS Chrome 最新版本池（146 / 150 / 152）+ 20% macOS Safari 16 混跑轮换，
+	// 确保底层 TLS 模板、User-Agent 与 sec-ch-ua 100% 严格对齐。
+	type browserSpec struct {
+		profile string
+		major   int
+		build   int
+		safari  bool
+	}
+	pool := []browserSpec{
+		{profile: "chrome_146", major: 146, build: 7680},
+		{profile: "chrome_150", major: 150, build: 7910},
+		{profile: "chrome_150", major: 150, build: 7910},
+		{profile: "chrome_152", major: 152, build: 8020},
+		{profile: "safari_16_0", safari: true},
+	}
+	br := pick(pool)
+	p.TLSProfile = br.profile
+	p.IsSafari = br.safari
+	if br.safari {
+		p.UA = safariMacUA
+	} else {
+		p.UA = fmt.Sprintf(chromeUATemplate, br.major, br.build, 40+randInt(140))
+	}
 	return p
 }
 
@@ -104,7 +191,7 @@ func (p Profile) Arr() []any {
 		p.ScreenName,
 		p.GlobalName,
 		p.EventName,
-		p.NowBase,
+		round(p.NowBase + randFloat(0.1, 50)),
 		p.DeviceID,
 		"",
 		24,
@@ -119,9 +206,54 @@ func (p Profile) Arr() []any {
 	}
 }
 
-// Headers 给出与该档案匹配的请求头。
+// Marshal 将固定设备指纹序列化为 JSON 以便按账号落库（终身 1 号 1 设备）。
+func (p Profile) Marshal() string {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// Parse 还原账号持久化保存的固定设备指纹，并刷新本次打开页面的瞬时时间戳。
+func Parse(raw string) (Profile, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return Profile{}, false
+	}
+	var p Profile
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return Profile{}, false
+	}
+	if p.DeviceID == "" || p.UA == "" || p.Width <= 0 || p.Height <= 0 {
+		return Profile{}, false
+	}
+	if p.Flags == nil {
+		p.Flags = map[string]int{"ai": 1, "cache": 1, "dataBuild": 1, "solana": 0, "installTrigger": 0}
+	}
+	if p.TLSProfile == "" {
+		if p.IsSafari {
+			p.TLSProfile = "safari_16_0"
+		} else {
+			p.TLSProfile = "chrome_150"
+		}
+	}
+	// 保持设备身份完全不变，仅刷新本次打开标签页的时间戳
+	p.TimeOrigin = round(randFloat(2000, 60000))
+	p.NowBase = round(randFloat(10000, 40000))
+	p.FirstReq = round(float64(time.Now().UnixMilli()) + randFloat(0, 500))
+	return p, true
+}
+
+// Headers 给出与该档案匹配的请求头（真实 Safari 不发 sec-ch-ua 头，Chrome 严格对齐版本号）。
 func (p Profile) Headers() map[string]string {
-	chrome := "133"
+	if p.IsSafari {
+		return map[string]string{
+			"User-Agent":      p.UA,
+			"Accept-Language": p.Languages,
+		}
+	}
+	chrome := "150"
 	if i := strings.Index(p.UA, "Chrome/"); i >= 0 {
 		rest := p.UA[i+len("Chrome/"):]
 		if j := strings.Index(rest, "."); j > 0 {
@@ -131,14 +263,22 @@ func (p Profile) Headers() map[string]string {
 	return map[string]string{
 		"User-Agent":         p.UA,
 		"Accept-Language":    p.Languages,
-		"sec-ch-ua":          fmt.Sprintf(`"Chromium";v="%s", "Not;A=Brand";v="99", "Google Chrome";v="%s"`, chrome, chrome),
+		"sec-ch-ua":          fmt.Sprintf(`"Not(A:Brand";v="99", "Google Chrome";v="%s", "Chromium";v="%s"`, chrome, chrome),
 		"sec-ch-ua-mobile":   "?0",
-		"sec-ch-ua-platform": `"Windows"`,
+		"sec-ch-ua-platform": `"macOS"`,
 	}
 }
 
 func (p Profile) dateString() string {
-	return time.Now().Format("Mon Jan 02 2006 15:04:05 ") + pick(offsets) + " (" + pick(zones) + ")"
+	off := p.TZOffset
+	name := p.TZName
+	if off == "" {
+		off = "GMT-0500"
+	}
+	if name == "" {
+		name = "Eastern Standard Time"
+	}
+	return time.Now().Format("Mon Jan 02 2006 15:04:05 ") + off + " (" + name + ")"
 }
 
 // Solve 按难度求出满足条件的 answer，并返回回填后的数组。

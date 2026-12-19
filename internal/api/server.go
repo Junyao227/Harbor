@@ -8,8 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -22,6 +25,7 @@ import (
 	"github.com/chixi/harbor/internal/netx"
 	"github.com/chixi/harbor/internal/pricing"
 	"github.com/chixi/harbor/internal/runner"
+	"github.com/chixi/harbor/internal/smsphone"
 	"github.com/chixi/harbor/internal/store"
 )
 
@@ -42,6 +46,14 @@ type Server struct {
 	// Price 是带缓存的查价器，首次使用时创建
 	Price *pricing.Client
 	MFA   *mfa.Engine
+
+	watchMu      sync.Mutex
+	watchRunning bool
+	watchState   SessionWatcherState
+
+	priceWatchMu      sync.Mutex
+	priceWatchRunning bool
+	priceFailUntil    map[int64]int64
 }
 
 // New 构造路由。
@@ -69,15 +81,29 @@ func New(s *Server) http.Handler {
 		api.Get("/accounts", s.handleListAccounts)
 		api.Get("/accounts/stats", s.handleAccountStats)
 		api.Get("/accounts/{id}/code", s.handleAccountCode)
+		api.Get("/accounts/{id}/session", s.handleAccountSessionData)
 		api.Post("/accounts/select", s.handleSelectAll)
 		api.Post("/accounts/export", s.handleExport)
 		api.Post("/accounts/price", s.handleAccountPrice)
 		api.Post("/accounts/session", s.handleAccountSession)
+		api.Get("/accounts/session-watcher", s.handleSessionWatcherStatus)
+		api.Post("/accounts/session-watcher/run", s.handleSessionWatcherRunNow)
+		api.Post("/accounts/session-watcher/retry-unrefreshed", s.handleSessionWatcherRetryUnrefreshed)
+		api.Get("/accounts/watch-list", s.handleWatchAccounts)
+		api.Post("/accounts/price-watch/run", s.handlePriceWatchRun)
+		api.Get("/accounts/promo-country-stats", s.handlePromoCountryStats)
+		api.Get("/promo/country-stats", s.handlePromoCountryStats)
 
 		api.Post("/mfa/start", s.handleMFAStart)
 		api.Get("/mfa/board", s.handleMFABoard)
 		api.Get("/mfa/failed", s.handleMFAFailed)
 		api.Post("/mfa/retry", s.handleMFARetry)
+		api.Post("/phone/start", s.handlePhoneStart)
+		api.Post("/phone/stop", s.handlePhoneStop)
+		api.Get("/phone/country-stats", s.handlePhoneCountryStats)
+		api.Post("/phone/country-stats/reset", s.handlePhoneCountryStatsReset)
+		api.Post("/phone/provider-uncooldown", s.handlePhoneProviderUncooldown)
+		api.Get("/smsbower/offers", s.handleSMSBowerOffers)
 	})
 
 	r.Handle("/*", s.static())
@@ -114,14 +140,16 @@ func (s *Server) static() http.Handler {
 	if s.WebFS != nil {
 		files := http.FileServer(http.FS(s.WebFS))
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-			if st, err := fs.Stat(s.WebFS, clean); err == nil && !st.IsDir() {
-				// 带 hash 的静态资源可长缓存，免每次重下
-				if strings.HasPrefix(clean, "assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+			if clean != "" {
+				if st, err := fs.Stat(s.WebFS, clean); err == nil && !st.IsDir() {
+					// 带 hash 的静态资源可长缓存，免每次重下
+					if strings.HasPrefix(clean, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					}
+					files.ServeHTTP(w, r)
+					return
 				}
-				files.ServeHTTP(w, r)
-				return
 			}
 			// 前端路由回退；壳文件每次都校验，发版即生效
 			data, err := fs.ReadFile(s.WebFS, "index.html")
@@ -138,16 +166,26 @@ func (s *Server) static() http.Handler {
 }
 
 type settingsView struct {
-	APIKeyMasked string `json:"api_key_masked"`
-	ProxyMasked  string `json:"proxy_masked"`
-	HasAPIKey    bool   `json:"has_api_key"`
-	ProxyHost    string `json:"proxy_host"`
-	Region       string `json:"region"`
-	Domain       string `json:"domain"`
-	DefaultJobs  int    `json:"default_jobs"`
-	DefaultWait  int    `json:"default_wait"`
-	AddPassword  bool   `json:"add_password"`
-	AddMFA       bool   `json:"add_mfa"`
+	APIKeyMasked            string  `json:"api_key_masked"`
+	ProxyMasked             string  `json:"proxy_masked"`
+	HasAPIKey               bool    `json:"has_api_key"`
+	ProxyHost               string  `json:"proxy_host"`
+	ProxyCount              int     `json:"proxy_count"`
+	Region                  string  `json:"region"`
+	Domain                  string  `json:"domain"`
+	DefaultJobs             int     `json:"default_jobs"`
+	DefaultWait             int     `json:"default_wait"`
+	AddPassword             bool    `json:"add_password"`
+	AddMFA                  bool    `json:"add_mfa"`
+	AddPhone                bool    `json:"add_phone"`
+	PhoneService            string  `json:"phone_service"`
+	PhoneMinPrice           float64 `json:"phone_min_price"`
+	PhoneMaxPrice           float64 `json:"phone_max_price"`
+	PhoneCountry            string  `json:"phone_country"`
+	AutoSessionCheck        bool    `json:"auto_session_check"`
+	SessionCheckHours       float64 `json:"session_check_hours"`
+	SessionWatchConcurrency int     `json:"session_watch_concurrency"`
+	PriceWatchConcurrency   int     `json:"price_watch_concurrency"`
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -157,30 +195,49 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, settingsView{
-		APIKeyMasked: config.Mask(st.APIKey),
-		ProxyMasked:  config.Mask(st.Proxy),
-		HasAPIKey:    st.APIKey != "",
-		ProxyHost:    hostOf(st.Proxy),
-		Region:       st.Region,
-		Domain:       st.Domain,
-		DefaultJobs:  st.DefaultJobs,
-		DefaultWait:  st.DefaultWait,
-		AddPassword:  st.AddPassword,
-		AddMFA:       st.AddMFA,
+		APIKeyMasked:            config.Mask(st.APIKey),
+		ProxyMasked:             config.Mask(st.Proxy),
+		HasAPIKey:               st.APIKey != "",
+		ProxyHost:               netx.HostsOf(st.Proxy),
+		ProxyCount:              len(netx.SplitProxies(st.Proxy)),
+		Region:                  st.Region,
+		Domain:                  st.Domain,
+		DefaultJobs:             st.DefaultJobs,
+		DefaultWait:             st.DefaultWait,
+		AddPassword:             st.AddPassword,
+		AddMFA:                  st.AddMFA,
+		AddPhone:                st.AddPhone,
+		PhoneService:            st.PhoneService,
+		PhoneMinPrice:           st.PhoneMinPrice,
+		PhoneMaxPrice:           st.PhoneMaxPrice,
+		PhoneCountry:            st.PhoneCountry,
+		AutoSessionCheck:        st.AutoSessionCheck,
+		SessionCheckHours:       st.SessionCheckHours,
+		SessionWatchConcurrency: st.SessionWatchConcurrency,
+		PriceWatchConcurrency:   st.PriceWatchConcurrency,
 	})
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		APIKey      string `json:"api_key"`
-		APIKeyUnset bool   `json:"api_key_unset"`
-		Proxy       string `json:"proxy"`
-		Region      string `json:"region"`
-		Domain      string `json:"domain"`
-		DefaultJobs int    `json:"default_jobs"`
-		DefaultWait int    `json:"default_wait"`
-		AddPassword bool   `json:"add_password"`
-		AddMFA      bool   `json:"add_mfa"`
+		APIKey                  string   `json:"api_key"`
+		APIKeyUnset             bool     `json:"api_key_unset"`
+		Proxy                   string   `json:"proxy"`
+		Region                  string   `json:"region"`
+		Domain                  string   `json:"domain"`
+		DefaultJobs             int      `json:"default_jobs"`
+		DefaultWait             int      `json:"default_wait"`
+		AddPassword             *bool    `json:"add_password"`
+		AddMFA                  *bool    `json:"add_mfa"`
+		AddPhone                *bool    `json:"add_phone"`
+		PhoneService            *string  `json:"phone_service"`
+		PhoneMinPrice           *float64 `json:"phone_min_price"`
+		PhoneMaxPrice           *float64 `json:"phone_max_price"`
+		PhoneCountry            *string  `json:"phone_country"`
+		AutoSessionCheck        *bool    `json:"auto_session_check"`
+		SessionCheckHours       *float64 `json:"session_check_hours"`
+		SessionWatchConcurrency *int     `json:"session_watch_concurrency"`
+		PriceWatchConcurrency   *int     `json:"price_watch_concurrency"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
@@ -196,13 +253,17 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		cur.APIKey = in.APIKey
 	}
 	if in.Proxy != "" {
-		cur.Proxy = in.Proxy
+		if list := netx.SplitProxies(in.Proxy); len(list) > 0 {
+			cur.Proxy = strings.Join(list, "\n")
+		} else {
+			cur.Proxy = in.Proxy
+		}
 	}
 	if in.Region != "" {
 		cur.Region = strings.ToUpper(in.Region)
 	}
-	// 地区变了就把代理串里的 region 段改过去
-	if cur.Region != "" && cur.Proxy != "" {
+	// 地区变了就把代理串里的 region 段改过去（MULTI 模式下保留模板，按单号随机抽选）
+	if cur.Region != "" && cur.Region != netx.MultiRandCode && cur.Proxy != "" {
 		cur.Proxy = netx.WithRegion(cur.Proxy, cur.Region)
 	}
 	if in.Domain != "" {
@@ -214,8 +275,53 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if in.DefaultWait >= 0 {
 		cur.DefaultWait = in.DefaultWait
 	}
-	cur.AddPassword = in.AddPassword
-	cur.AddMFA = in.AddMFA
+	if in.AddPassword != nil {
+		cur.AddPassword = *in.AddPassword
+	}
+	if in.AddMFA != nil {
+		cur.AddMFA = *in.AddMFA
+	}
+	if in.AddPhone != nil {
+		cur.AddPhone = *in.AddPhone
+	}
+	if in.PhoneService != nil && strings.TrimSpace(*in.PhoneService) != "" {
+		cur.PhoneService = strings.TrimSpace(*in.PhoneService)
+	}
+	if in.PhoneMinPrice != nil && *in.PhoneMinPrice >= 0 {
+		cur.PhoneMinPrice = *in.PhoneMinPrice
+	}
+	if in.PhoneMaxPrice != nil && *in.PhoneMaxPrice > 0 {
+		cur.PhoneMaxPrice = *in.PhoneMaxPrice
+	}
+	if in.AutoSessionCheck != nil {
+		cur.AutoSessionCheck = *in.AutoSessionCheck
+	}
+	if in.SessionCheckHours != nil && *in.SessionCheckHours > 0 {
+		cur.SessionCheckHours = *in.SessionCheckHours
+	}
+	if in.SessionWatchConcurrency != nil {
+		v := *in.SessionWatchConcurrency
+		if v < 1 {
+			v = 1
+		}
+		if v > 100 {
+			v = 100
+		}
+		cur.SessionWatchConcurrency = v
+	}
+	if in.PriceWatchConcurrency != nil {
+		v := *in.PriceWatchConcurrency
+		if v < 1 {
+			v = 1
+		}
+		if v > 100 {
+			v = 100
+		}
+		cur.PriceWatchConcurrency = v
+	}
+	if in.PhoneCountry != nil {
+		cur.PhoneCountry = strings.TrimSpace(*in.PhoneCountry)
+	}
 
 	if err := s.Store.PutSettings(r.Context(), cur); err != nil {
 		s.fail(w, err)
@@ -338,6 +444,9 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 	} else if cfg.Count < 1 {
 		cfg.Count = 1
 	}
+	if s.MFA != nil {
+		s.MFA.ResetPhoneStats()
+	}
 	if err := s.Runner.Start(cfg); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
@@ -390,13 +499,27 @@ func (s *Server) handleRunStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunStat(w http.ResponseWriter, r *http.Request) {
 	st := s.Runner.Stats()
+	var pOK, pFail int
+	var pRate float64
+	var mfaRun bool
+	if s.MFA != nil {
+		pOK, pFail, pRate = s.MFA.PhoneStats()
+		mfaRun = s.MFA.Running()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"running": st.Running,
-		"total":   st.Total,
-		"done":    st.Done,
-		"ok":      st.OK,
-		"fail":    st.Fail,
-		"rate":    st.Rate(),
+		"running":     st.Running,
+		"mfa_running": mfaRun,
+		"total":       st.Total,
+		"done":        st.Done,
+		"in_flight":   st.InFlight,
+		"remaining":   st.Remaining,
+		"ok":          st.OK,
+		"fail":        st.Fail,
+		"rate":        st.Rate(),
+		"phone_ok":    pOK,
+		"phone_fail":  pFail,
+		"phone_done":  pOK + pFail,
+		"phone_rate":  pRate,
 	})
 }
 
@@ -450,4 +573,54 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 // Ctx 便于测试注入超时。
 func Ctx() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
+}
+
+// handleSMSBowerOffers 查询 smsbower 指定服务（默认 dr）在价格区间（默认 0.03-0.09）内的有货国家列表。
+func (s *Server) handleSMSBowerOffers(w http.ResponseWriter, r *http.Request) {
+	st, err := s.Store.GetSettings(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if strings.TrimSpace(st.APIKey) == "" {
+		writeErr(w, http.StatusBadRequest, "请先在设置页填写 smsbower API Key")
+		return
+	}
+	q := r.URL.Query()
+	svc := strings.TrimSpace(q.Get("service"))
+	if svc == "" {
+		svc = st.PhoneService
+	}
+	if svc == "" {
+		svc = smsphone.DefaultService
+	}
+	minP := st.PhoneMinPrice
+	maxP := st.PhoneMaxPrice
+	if maxP <= 0 {
+		minP, maxP = smsphone.DefaultMinPrice, smsphone.DefaultMaxPrice
+	}
+	if v := strings.TrimSpace(q.Get("min")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			minP = f
+		}
+	}
+	if v := strings.TrimSpace(q.Get("max")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			maxP = f
+		}
+	}
+	cl := smsphone.New(st.APIKey)
+	offers, err := cl.ListOffers(r.Context(), svc, minP, maxP)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"service":   svc,
+		"min_price": minP,
+		"max_price": maxP,
+		"total":     len(offers),
+		"offers":    offers,
+	})
 }

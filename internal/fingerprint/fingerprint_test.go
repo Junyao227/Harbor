@@ -93,8 +93,23 @@ func TestFieldDomains(t *testing.T) {
 		if p.Height < 720 || p.Height > 1440 {
 			t.Fatalf("height out of range: %d", p.Height)
 		}
-		if !strings.Contains(p.UA, "Chrome/") || !strings.Contains(p.UA, "Windows NT") {
+		if !strings.Contains(p.UA, "Macintosh; Intel Mac OS X 10_15_7") {
 			t.Fatalf("bad ua: %s", p.UA)
+		}
+		if p.IsSafari {
+			if !strings.Contains(p.UA, "Version/16.6 Safari/605.1.15") {
+				t.Fatalf("bad safari ua: %s", p.UA)
+			}
+			if _, has := p.Headers()["sec-ch-ua"]; has {
+				t.Fatalf("safari must not send sec-ch-ua")
+			}
+		} else {
+			if !strings.Contains(p.UA, "Chrome/146.") && !strings.Contains(p.UA, "Chrome/150.") && !strings.Contains(p.UA, "Chrome/152.") {
+				t.Fatalf("bad chrome ua: %s", p.UA)
+			}
+			if p.Headers()["sec-ch-ua-platform"] != `"macOS"` {
+				t.Fatalf("bad platform: %s", p.Headers()["sec-ch-ua-platform"])
+			}
 		}
 		if p.Lang == "" || strings.Contains(p.Lang, ",") {
 			t.Fatalf("bad lang: %q", p.Lang)
@@ -130,7 +145,11 @@ func TestHeadersCarryProfile(t *testing.T) {
 	if h["Accept-Language"] != p.Languages {
 		t.Fatal("languages not propagated")
 	}
-	if !strings.Contains(h["sec-ch-ua"], "Chromium") {
+	if p.IsSafari {
+		if _, has := h["sec-ch-ua"]; has {
+			t.Fatal("safari should not send sec-ch-ua")
+		}
+	} else if !strings.Contains(h["sec-ch-ua"], "Chromium") {
 		t.Fatal("sec-ch-ua malformed")
 	}
 }

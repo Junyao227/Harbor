@@ -84,7 +84,7 @@ func TestAcquireRetriesUntilSuccess(t *testing.T) {
 	m := &Marker{
 		Probe: func(ctx context.Context, proxy string) (string, error) {
 			tries++
-			if tries < 3 {
+			if tries < 2 {
 				return "", errors.New("boom")
 			}
 			return "1.2.3.4", nil
@@ -98,8 +98,8 @@ func TestAcquireRetriesUntilSuccess(t *testing.T) {
 	if got.IP != "1.2.3.4" || got.Proxy == "" {
 		t.Fatalf("bad exit %+v", got)
 	}
-	if tries != 3 {
-		t.Fatalf("want 3 attempts, got %d", tries)
+	if tries != 2 {
+		t.Fatalf("want 2 attempts, got %d", tries)
 	}
 }
 

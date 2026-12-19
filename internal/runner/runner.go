@@ -4,6 +4,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,11 +32,13 @@ type Config struct {
 
 // Stats 是实时统计快照。
 type Stats struct {
-	Running bool `json:"running"`
-	Total   int  `json:"total"`
-	Done    int  `json:"done"`
-	OK      int  `json:"ok"`
-	Fail    int  `json:"fail"`
+	Running   bool `json:"running"`
+	Total     int  `json:"total"`
+	Done      int  `json:"done"`
+	InFlight  int  `json:"in_flight"`
+	Remaining int  `json:"remaining"`
+	OK        int  `json:"ok"`
+	Fail      int  `json:"fail"`
 }
 
 // Rate 是成功率，0-100。
@@ -95,6 +98,12 @@ func (m *MailboxSource) MarkNext(ctx context.Context, order int64) { m.C.Status(
 
 // CustomMailboxSource 适配自定义邮箱列表作为 CreditSource。
 type CustomMailboxSource struct{ C *mailbox.CustomSource }
+
+// AcquireWithProxy 使用该账号独立代理取号（一号一 IP 访问自定义邮箱）。
+func (c *CustomMailboxSource) AcquireWithProxy(ctx context.Context, proxy string) (Credit, error) {
+	email, order, err := c.C.AcquireWithProxy(ctx, proxy)
+	return Credit{Email: email, Order: order}, err
+}
 
 // Acquire 从自定义列表取出一个邮箱。
 func (c *CustomMailboxSource) Acquire(ctx context.Context) (Credit, error) {
@@ -211,10 +220,10 @@ func (r *Runner) Start(cfg Config) error {
 	if cfg.Threads < 1 {
 		cfg.Threads = 1
 	}
-	if cfg.Threads > 100 {
-		cfg.Threads = 100
+	if cfg.Threads > 300 {
+		cfg.Threads = 300
 	}
-	r.stats = Stats{Running: true, Total: cfg.Count}
+	r.stats = Stats{Running: true, Total: cfg.Count, Remaining: cfg.Count}
 	r.items = make([]Item, 0, cfg.Count)
 	r.stop = false
 	r.consecutive = 0
@@ -339,6 +348,12 @@ func (r *Runner) publishStats() {
 func (r *Runner) finish() {
 	r.mu.Lock()
 	r.stats.Running = false
+	r.stats.InFlight = 0
+	rem := r.stats.Total - r.stats.Done
+	if rem < 0 {
+		rem = 0
+	}
+	r.stats.Remaining = rem
 	r.runSource = nil
 	runID := r.runID
 	ok, fail := r.stats.OK, r.stats.Fail
@@ -352,6 +367,28 @@ func (r *Runner) finish() {
 // runOne 跑一单。返回 false 表示连续取号失败、应暂停整批。
 func (r *Runner) runOne(cfg Config, idx int) bool {
 	ctx := context.Background()
+	r.mu.Lock()
+	r.stats.InFlight++
+	if rem := r.stats.Total - r.stats.Done - r.stats.InFlight; rem >= 0 {
+		r.stats.Remaining = rem
+	} else {
+		r.stats.Remaining = 0
+	}
+	r.mu.Unlock()
+	r.publishStats()
+	defer func() {
+		r.mu.Lock()
+		if r.stats.InFlight > 0 {
+			r.stats.InFlight--
+		}
+		if rem := r.stats.Total - r.stats.Done - r.stats.InFlight; rem >= 0 {
+			r.stats.Remaining = rem
+		} else {
+			r.stats.Remaining = 0
+		}
+		r.mu.Unlock()
+		r.publishStats()
+	}()
 
 	// 1. 先探活定出口
 	exit, err := r.Marker.Acquire(ctx, netx.WithRegion(cfg.Proxy, cfg.Region))
@@ -372,7 +409,12 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 	if src == nil {
 		src = &MailboxSource{C: mailbox.New(cfg.APIKey, cfg.Domain, "")}
 	}
-	credit, err := src.Acquire(ctx)
+	var credit Credit
+	if cs, ok := src.(*CustomMailboxSource); ok {
+		credit, err = cs.AcquireWithProxy(ctx, exit.Proxy)
+	} else {
+		credit, err = src.Acquire(ctx)
+	}
 	if err != nil {
 		r.Hub.Logf("第 %d 单：取号失败 —— %v", idx+1, err)
 		r.setStage(idx, "", "取号", "fail", err.Error())
@@ -405,22 +447,28 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 
 	res, err := r.register(ctx, sess, deps, flow.Request{
 		Email: credit.Email, OrderID: credit.Order,
-		SetPassword: cfg.SetPassword, EnableMFA: false,
+		SetPassword: cfg.SetPassword, EnableMFA: false, SaveSession: !cfg.AutoEnqueue,
 	})
 	if err != nil {
-		if errors.Is(err, flow.ErrBlocked) {
-			// 被拦：换出口重来一次
-			r.Hub.Logf("%s 被拦，换出口重试一次", credit.Email)
-			if newExit, e2 := r.Marker.Acquire(ctx, netx.WithRegion(cfg.Proxy, cfg.Region)); e2 == nil {
-				if s2, e3 := r.newSession(ctx, newExit.Proxy); e3 == nil {
-					res, err = r.register(ctx, s2, deps, flow.Request{
-						Email: credit.Email, OrderID: credit.Order, SetPassword: cfg.SetPassword,
-					})
-					s2.Close()
-					if e3 == nil && err == nil {
-						exit = newExit
-					}
-				}
+		for retry := 1; retry <= 2 && err != nil && isRetryableRegisterErr(err); retry++ {
+			r.Hub.Logf("%s 命中可重试错误（%v），第 %d 次换出口重建会话重试…", credit.Email, err, retry)
+			newExit, e2 := r.Marker.Acquire(ctx, netx.WithRegion(cfg.Proxy, cfg.Region))
+			if e2 != nil {
+				r.Hub.Logf("%s 换出口失败 —— %v", credit.Email, e2)
+				break
+			}
+			r.setStageWithIP(idx, credit.Email, newExit.IP, "换IP重试", "running", "")
+			s2, e3 := r.newSession(ctx, newExit.Proxy)
+			if e3 != nil {
+				r.Hub.Logf("%s 重建会话失败 —— %v", credit.Email, e3)
+				continue
+			}
+			res, err = r.register(ctx, s2, deps, flow.Request{
+				Email: credit.Email, OrderID: credit.Order, SetPassword: cfg.SetPassword, SaveSession: !cfg.AutoEnqueue,
+			})
+			s2.Close()
+			if err == nil {
+				exit = newExit
 			}
 		}
 		if err != nil {
@@ -432,6 +480,10 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 		}
 	}
 
+	accErr := ""
+	if res.Secret == "" && !res.HasPassword && cfg.SetPassword {
+		accErr = "密码写入失败，免密账号无法自动补绑2FA"
+	}
 	acc := store.Account{
 		Email:       res.Email,
 		Password:    res.Password,
@@ -442,7 +494,9 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 		Proxy:       exit.Proxy,
 		IP:          exit.IP,
 		HasPassword: res.HasPassword,
-		MFAState:    mfaStateOf(res.Secret),
+		MFAState:    mfaStateOf(res.Secret, res.HasPassword, cfg.SetPassword),
+		Error:       accErr,
+		FPJSON:      res.FPJSON,
 	}
 	newID, err := r.Store.InsertAccount(ctx, acc)
 	if err != nil {
@@ -450,6 +504,9 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 		r.setStage(idx, credit.Email, "入库", "fail", err.Error())
 		r.markDone(false)
 		return true
+	}
+	if res.SessionJSON != "" && newID > 0 {
+		_ = r.Store.SetAccountSession(ctx, newID, res.SessionJSON, time.Now().Unix())
 	}
 
 	r.LogAccount(res.Email)
@@ -480,9 +537,29 @@ func (r *Runner) autoEnqueue(ctx context.Context, id int64, email, proxy string)
 	}
 }
 
-func mfaStateOf(secret string) string {
+func isRetryableRegisterErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, flow.ErrBlocked) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "http 409") ||
+		strings.Contains(low, "session is no longer valid") ||
+		strings.Contains(low, "please start over") ||
+		strings.Contains(low, "session_expired") ||
+		strings.Contains(low, "invalid_session") ||
+		strings.Contains(low, "eof") ||
+		strings.Contains(low, "connection reset")
+}
+
+func mfaStateOf(secret string, hasPassword, wantPassword bool) string {
 	if secret != "" {
 		return "ok"
+	}
+	if wantPassword && !hasPassword {
+		return "fail"
 	}
 	return "queued"
 }

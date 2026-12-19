@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/chixi/harbor/internal/flow"
 	"github.com/chixi/harbor/internal/netx"
@@ -53,6 +54,16 @@ func (w *LiveWorker) Activate(ctx context.Context, token, sessionID, code string
 // Decide 收尾确认。
 func (w *LiveWorker) Decide(ctx context.Context, token string) error {
 	return flow.FactorDecision(ctx, w.Sess, token)
+}
+
+// EnterAddPhone 通过 OAuth 授权登录触发并进入 add-phone 会话。
+func (w *LiveWorker) EnterAddPhone(ctx context.Context, email, password, totpSecret string, logf func(string, ...any)) error {
+	return flow.EnterAddPhoneSession(ctx, w.Sess, email, password, totpSecret, logf)
+}
+
+// BindPhone 在当前 add-phone 会话中提交手机号并完成短信验证。
+func (w *LiveWorker) BindPhone(ctx context.Context, email, phone string, waitCode func(context.Context, time.Duration) string, logf func(string, ...any)) error {
+	return flow.SubmitAddPhone(ctx, w.Sess, email, phone, waitCode, logf)
 }
 
 // RenewExit 换出口，供引擎重试时调用。

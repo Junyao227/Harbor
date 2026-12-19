@@ -23,8 +23,8 @@ import (
 
 const baseURL = "https://chatgpt.com/backend-api/checkout_pricing_config/configs/"
 
-// cacheTTL 价格不会频繁变，缓存十分钟足够，也避免反复打对方接口。
-const cacheTTL = 10 * time.Minute
+// cacheTTL 价格不会频繁变，缓存 30 分钟足够，也避免反复打对方接口。
+const cacheTTL = 30 * time.Minute
 
 // Amount 是一档价格。
 type Amount struct {
@@ -51,11 +51,18 @@ type Price struct {
 	Error    string            `json:"error,omitempty"`
 }
 
-// Client 带缓存的查价器。
+// Client 带缓存与按国家并发合并（singleflight）的查价器。
 type Client struct {
-	proxy string
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	proxy  string
+	mu     sync.Mutex
+	cache  map[string]cacheEntry
+	flight map[string]*flightCall
+}
+
+type flightCall struct {
+	done chan struct{}
+	p    Price
+	err  error
 }
 
 type cacheEntry struct {
@@ -65,24 +72,30 @@ type cacheEntry struct {
 
 // New 造一个查价器。proxy 为空表示直连。
 func New(proxy string) *Client {
-	return &Client{proxy: proxy, cache: map[string]cacheEntry{}}
+	return &Client{
+		proxy:  proxy,
+		cache:  map[string]cacheEntry{},
+		flight: map[string]*flightCall{},
+	}
 }
 
 // SetProxy 更新出口，设置页改动后调用。
 func (c *Client) SetProxy(proxy string) {
 	c.mu.Lock()
-	c.proxy = proxy
-	c.cache = map[string]cacheEntry{}
+	if c.proxy != proxy {
+		c.proxy = proxy
+		c.cache = map[string]cacheEntry{}
+	}
 	c.mu.Unlock()
 }
 
-// Get 取一个国家价格，命中缓存直接返回。
+// Get 取一个国家价格，命中缓存直接返回；同一国家并发请求自动合并为一次上游调用。
 func (c *Client) Get(ctx context.Context, cc string) (Price, error) {
 	cc = strings.ToUpper(strings.TrimSpace(cc))
 	if cc == "" {
 		return Price{}, fmt.Errorf("国家代码为空")
 	}
-	if !netx.ValidRegion(cc) || cc == netx.RandCode {
+	if !netx.ValidRegion(cc) || cc == netx.RandCode || cc == netx.MultiRandCode {
 		return Price{}, fmt.Errorf("未知国家代码 %s", cc)
 	}
 
@@ -91,17 +104,45 @@ func (c *Client) Get(ctx context.Context, cc string) (Price, error) {
 		c.mu.Unlock()
 		return e.p, nil
 	}
+	if fc, ok := c.flight[cc]; ok {
+		c.mu.Unlock()
+		select {
+		case <-fc.done:
+			return fc.p, fc.err
+		case <-ctx.Done():
+			return Price{Country: cc, Error: ctx.Err().Error()}, ctx.Err()
+		}
+	}
+	fc := &flightCall{done: make(chan struct{})}
+	c.flight[cc] = fc
 	proxy := c.proxy
 	c.mu.Unlock()
 
-	p, err := c.fetch(ctx, cc, proxy)
-	if err != nil {
-		return Price{Country: cc, Error: err.Error()}, err
+	var p Price
+	var err error
+	// 最多 2 次尝试（遇 403/网络错自动换新鲜 sid 出口重试）
+	for attempt := 0; attempt < 2; attempt++ {
+		useProxy := proxy
+		if useProxy != "" {
+			useProxy = netx.Rotate(useProxy)
+		}
+		p, err = c.fetch(ctx, cc, useProxy)
+		if err == nil {
+			break
+		}
 	}
+
 	c.mu.Lock()
-	c.cache[cc] = cacheEntry{p: p, at: time.Now()}
+	if err == nil {
+		c.cache[cc] = cacheEntry{p: p, at: time.Now()}
+	} else {
+		p = Price{Country: cc, Error: err.Error()}
+	}
+	fc.p, fc.err = p, err
+	delete(c.flight, cc)
+	close(fc.done)
 	c.mu.Unlock()
-	return p, nil
+	return p, err
 }
 
 // Scan 并发查一批国家，按输入顺序返回；单个失败只标记该行。
@@ -138,7 +179,9 @@ func (c *Client) fetch(ctx context.Context, cc, proxy string) (Price, error) {
 	if err != nil {
 		return Price{}, err
 	}
-	req.Header.Set("accept", "*/*")
+	req.Header.Set("accept", "application/json, text/plain, */*")
+	req.Header.Set("referer", "https://chatgpt.com/")
+	req.Header.Set("origin", "https://chatgpt.com")
 	req.Header.Set("oai-device-id", deviceID())
 	req.Header.Set("oai-language", "zh-CN")
 

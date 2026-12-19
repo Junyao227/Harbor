@@ -119,3 +119,90 @@ func TestExpandCustomEntriesAndAliasSerialization(t *testing.T) {
 		t.Fatalf("unexpected expand with fully used alice: %+v", res3)
 	}
 }
+
+func TestParseCustomMessagesGenericFormats(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "mailsapi waiting 601",
+			raw:  `{"code":601,"message":"Waiting for verification code","data":null}`,
+			want: "",
+		},
+		{
+			name: "mailsapi data string",
+			raw:  `{"code":200,"message":"ok","data":"482910"}`,
+			want: "482910",
+		},
+		{
+			name: "mailsapi data object with code",
+			raw:  `{"code":200,"message":"ok","data":{"code":"739104","subject":"Your ChatGPT code"}}`,
+			want: "739104",
+		},
+		{
+			name: "mailsapi data object with content",
+			raw:  `{"code":200,"data":{"id":"m1","content":"Enter verification code 558899 to continue"}}`,
+			want: "558899",
+		},
+		{
+			name: "data array",
+			raw:  `{"code":0,"data":[{"id":"a1","body":"Your code is 314159"}]}`,
+			want: "314159",
+		},
+		{
+			name: "top-level verification_code",
+			raw:  `{"status":200,"verification_code":"246810"}`,
+			want: "246810",
+		},
+	}
+	for _, tc := range cases {
+		msgs := parseCustomMessages([]byte(tc.raw))
+		got := ""
+		for _, m := range msgs {
+			if c := extractCodeFromMessage(m); c != "" {
+				got = c
+				break
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("%s: want %q, got %q (msgs=%+v)", tc.name, tc.want, got, msgs)
+		}
+	}
+}
+
+func TestCustomSourceIgnoresInitialSameCodeEvenIfIDChanges(t *testing.T) {
+	var stage int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch stage {
+		case 0:
+			// 开始前已有旧验证码 111111
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"id": "req-0", "code": "111111"}})
+		case 1:
+			// 轮询时 id 变了但验证码仍是旧码 111111，必须继续等待
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"id": "req-1", "code": "111111"}})
+		default:
+			// 新验证码 654321 到达
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"id": "req-2", "code": "654321"}})
+		}
+	}))
+	defer srv.Close()
+
+	cs := NewCustomSource([]CustomEntry{{Email: "u@gmail.com", URL: srv.URL}})
+	_, order, err := cs.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	stage = 1
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		stage = 2
+	}()
+
+	code := cs.WaitCode(context.Background(), order, 8*time.Second)
+	if code != "654321" {
+		t.Fatalf("expected new code 654321 after ignoring old 111111, got %q", code)
+	}
+}

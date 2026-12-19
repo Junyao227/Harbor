@@ -58,7 +58,9 @@ func TestSettingsRoundTrip(t *testing.T) {
 	}
 
 	in := Settings{APIKey: "k-123", Proxy: "socks5h://u:p@h:1", Domain: "gmail.com",
-		DefaultJobs: 3, DefaultWait: 7, AddPassword: false, AddMFA: true}
+		DefaultJobs: 3, DefaultWait: 7, AddPassword: false, AddMFA: true,
+		AddPhone: true, PhoneService: "dr", PhoneMinPrice: 0.03, PhoneMaxPrice: 0.09, PhoneCountry: "16",
+		AutoSessionCheck: true, SessionCheckHours: 6, SessionWatchConcurrency: 5, PriceWatchConcurrency: 10}
 	if err := s.PutSettings(ctx, in); err != nil {
 		t.Fatalf("put: %v", err)
 	}

@@ -8,6 +8,10 @@ type OAuthAcc = {
   has_mfa: number
   session_at: number
   price_country: string
+  plan_type?: string
+  current_plan?: string
+  created_at?: number
+  updated_at?: number
   oauth_target: string | null
   oauth_plan: string | null
   has_oauth: number
@@ -77,6 +81,8 @@ const pages = ref(1)
 const size = ref(30)
 const q = ref('')
 const flt = ref<'all' | 'authorized' | 'unauthorized' | 'mfa'>('all')
+const sortBy = ref<'' | 'plan' | 'time'>('')
+const sortDir = ref<'desc' | 'asc'>('desc')
 const summary = ref({ all: 0, authorized: 0, mfa: 0 })
 const loading = ref(false)
 const selected = ref<Set<number>>(new Set())
@@ -185,11 +191,47 @@ function copyLogs() {
   copyText(logs.value.map((l) => `[${l.at}] ${l.text}`).join('\n'), '已复制全部日志')
 }
 
+function toggleSort(col: 'plan' | 'time') {
+  if (sortBy.value === col) {
+    if (sortDir.value === 'desc') sortDir.value = 'asc'
+    else {
+      sortBy.value = ''
+      sortDir.value = 'desc'
+    }
+  } else {
+    sortBy.value = col
+    sortDir.value = 'desc'
+  }
+  fetchAccounts(1)
+}
+
+function sortArrow(col: 'plan' | 'time') {
+  if (sortBy.value !== col) return '↕'
+  return sortDir.value === 'desc' ? '↓' : '↑'
+}
+
+function planLabel(acc: OAuthAcc) {
+  const s = (acc.current_plan || acc.plan_type || acc.oauth_plan || '').trim().toLowerCase()
+  return s ? s.toUpperCase() : '—'
+}
+
+function isPaidPlan(acc: OAuthAcc) {
+  const s = (acc.current_plan || acc.plan_type || acc.oauth_plan || '').trim().toLowerCase()
+  return s === 'plus' || s === 'team' || s === 'pro' || s === 'business'
+}
+
+function fmtTime(ts?: number) {
+  if (!ts) return '—'
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 async function fetchAccounts(p?: number) {
   if (typeof p === 'number') page.value = p
   loading.value = true
   try {
-    const u = `/api/oauth/accounts?page=${page.value}&size=${size.value}&filter=${encodeURIComponent(flt.value)}&q=${encodeURIComponent(q.value.trim())}`
+    const u = `/api/oauth/accounts?page=${page.value}&size=${size.value}&filter=${encodeURIComponent(flt.value)}&q=${encodeURIComponent(q.value.trim())}&sort=${encodeURIComponent(sortBy.value)}&dir=${encodeURIComponent(sortDir.value)}`
     const r = await fetch(u, { cache: 'no-store' })
     const j = await r.json()
     if (r.ok) {
@@ -788,22 +830,39 @@ onUnmounted(() => {
     </div>
 
     <div class="table-wrap">
-      <table>
+      <table class="oauth-table" style="width: 100%; table-layout: fixed">
         <thead>
           <tr>
             <th style="width: 36px"><input type="checkbox" :checked="allPageSelected" @change="toggleSelectPage" /></th>
-            <th>账号邮箱</th>
-            <th>凭据</th>
-            <th>OAuth 授权状态</th>
-            <th class="col-actions">操作</th>
+            <th style="width: 24%">账号邮箱</th>
+            <th style="width: 9%; cursor: pointer; user-select: none; white-space: nowrap" title="点击按当前套餐排序" @click="toggleSort('plan')">
+              当前套餐 <span class="muted">{{ sortArrow('plan') }}</span>
+            </th>
+            <th style="width: 13%">凭据</th>
+            <th style="width: 15%">OAuth 授权状态</th>
+            <th style="width: 13%; cursor: pointer; user-select: none; white-space: nowrap" title="点击按创建时间排序" @click="toggleSort('time')">
+              时间 <span class="muted">{{ sortArrow('time') }}</span>
+            </th>
+            <th class="col-actions" style="width: 26%; text-align: right">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="acc in accounts" :key="acc.id">
             <td><input type="checkbox" :checked="selected.has(acc.id)" @change="toggleSelect(acc.id)" /></td>
-            <td>
-              <div style="font-weight: 500">{{ acc.email }}</div>
+            <td style="overflow: hidden">
+              <div style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="acc.email">{{ acc.email }}</div>
               <div class="muted" style="font-size: 11px">#{{ acc.id }}{{ acc.price_country ? ` · ${acc.price_country}` : '' }}</div>
+            </td>
+            <td>
+              <span
+                v-if="planLabel(acc) !== '—'"
+                class="tag"
+                :class="{ ok: isPaidPlan(acc) }"
+                style="font-size: 11px; padding: 2px 7px; text-transform: uppercase"
+              >
+                {{ planLabel(acc) }}
+              </span>
+              <span v-else class="muted">—</span>
             </td>
             <td>
               <div class="row" style="gap: 4px">
@@ -821,6 +880,9 @@ onUnmounted(() => {
               </div>
               <span v-else class="tag">未授权</span>
             </td>
+            <td class="mono muted" style="font-size: 12px; white-space: nowrap">
+              {{ fmtTime(acc.created_at || acc.updated_at) }}
+            </td>
             <td class="col-actions">
               <div class="row" style="justify-content: flex-end; gap: 6px">
                 <button class="btn-ghost oauth-mini" :disabled="runningIds.has(acc.id)" @click="generateAuthUrl(acc)">生成链接</button>
@@ -834,7 +896,7 @@ onUnmounted(() => {
             </td>
           </tr>
           <tr v-if="!accounts.length">
-            <td colspan="5" class="empty">{{ loading ? '加载中…' : '暂无匹配账号' }}</td>
+            <td colspan="7" class="empty">{{ loading ? '加载中…' : '暂无匹配账号' }}</td>
           </tr>
         </tbody>
       </table>

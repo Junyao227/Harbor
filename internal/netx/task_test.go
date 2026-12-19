@@ -80,7 +80,7 @@ func TestTaskRenewChangesExit(t *testing.T) {
 }
 
 func TestTaskEnsureRetriesProbe(t *testing.T) {
-	m, n := testMarker(2)
+	m, n := testMarker(1)
 	task := NewTask("socks5://u-sid-AAA:p@h:1", m, nil)
 	got, err := task.Ensure(context.Background())
 	if err != nil {
@@ -89,8 +89,8 @@ func TestTaskEnsureRetriesProbe(t *testing.T) {
 	if got.IP == "" {
 		t.Fatal("no ip")
 	}
-	if *n != 3 {
-		t.Fatalf("want 3 probe tries, got %d", *n)
+	if *n != 2 {
+		t.Fatalf("want 2 probe tries, got %d", *n)
 	}
 }
 

@@ -83,6 +83,7 @@ func main() {
 	srv := &api.Server{Store: st, Cfg: cfg, Log: log, WebDir: *webDir, Hub: hub, Runner: rn, MFA: eng,
 		Price:   pricing.New(""),
 		Version: Version, Commit: Commit, BuildTime: BuildTime}
+	eng.OnMFABound = srv.RefreshSessionAfterMFA
 	if *webDir == "" {
 		if embedded, err := webassets.FS(); err == nil {
 			srv.WebFS = embedded
@@ -99,6 +100,11 @@ func main() {
 		return
 	}
 
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	srv.StartSessionWatcher(watchCtx)
+	srv.StartPriceWatcher(watchCtx)
+
 	go func() {
 		log.Info("已启动", "addr", *addr)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -110,6 +116,7 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
+	watchCancel()
 	log.Info("收到退出信号，收尾中")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

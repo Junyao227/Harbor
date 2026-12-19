@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	http "github.com/bogdanfinn/fhttp"
@@ -29,15 +30,17 @@ var probeURLs = []string{
 }
 
 const (
-	maxProbeRounds = 6
+	maxProbeRounds = 2
 	jitterBase     = 450 * time.Millisecond
 )
 
 var (
-	regionPattern = regexp.MustCompile(`(-region-)([A-Za-z]{2})`)
-	sidPattern    = regexp.MustCompile(`(-(?:sid|session)-)([A-Za-z0-9]+)`)
+	regionPattern = regexp.MustCompile(`([-_](?:region|country|loc|cc)[-_])([A-Za-z]{2})`)
+	sidPattern    = regexp.MustCompile(`([-_](?:sid|session|sessid)[-_])([A-Za-z0-9]+)`)
+	digitsOnlyRe  = regexp.MustCompile(`^[0-9]+$`)
 	wsPattern     = regexp.MustCompile(`\s+`)
 	ipv4Pattern   = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}$`)
+	proxyPoolSeq  uint64
 )
 
 const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -80,18 +83,85 @@ func Normalize(proxy string) string {
 	return p
 }
 
-// WithRegion rewrites the region segment (for example -region-US-) in place.
+// SplitProxies 解析多行代理池（每行一个代理商模板，忽略空行与 # 注释）。
+func SplitProxies(raw string) []string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		if n := Normalize(s); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// PickProxy 从单行或多行代理池中轮询取出一个代理模板。
+func PickProxy(raw string) string {
+	list := SplitProxies(raw)
+	if len(list) == 0 {
+		return ""
+	}
+	if len(list) == 1 {
+		return list[0]
+	}
+	idx := atomic.AddUint64(&proxyPoolSeq, 1) - 1
+	return list[idx%uint64(len(list))]
+}
+
+// WithRegionList 对单行或多行代理池里的每一条代理统一改写地区段。
+func WithRegionList(raw, code string) string {
+	list := SplitProxies(raw)
+	if len(list) == 0 {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(code), MultiRandCode) {
+		code = PickMultiRegion()
+	}
+	for i, p := range list {
+		list[i] = WithRegion(p, code)
+	}
+	return strings.Join(list, "\n")
+}
+
+// HostsOf 返回单行或多行代理池的主机列表（用于设置页展示）。
+func HostsOf(raw string) string {
+	list := SplitProxies(raw)
+	if len(list) == 0 {
+		return ""
+	}
+	hosts := make([]string, 0, len(list))
+	for _, p := range list {
+		if h := HostOf(p); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	return strings.Join(hosts, ", ")
+}
+
+// WithRegion rewrites the region/country segment (e.g. -region-US, -country-us, _country-JP) in place.
 //
 // RandCode strips the segment so the provider picks any exit; when no segment
 // exists (after a random pick, say) a country code is inserted just before
 // -sid- / -session- so switching back still works. An empty or unknown code
 // leaves the proxy untouched.
 func WithRegion(proxy, code string) string {
+	if strings.Contains(proxy, "\n") {
+		return WithRegionList(proxy, code)
+	}
 	p := Normalize(proxy)
 	if p == "" || code == "" {
 		return p
 	}
 	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == MultiRandCode {
+		code = PickMultiRegion()
+	}
 	if !ValidRegion(code) {
 		return p
 	}
@@ -103,7 +173,18 @@ func WithRegion(proxy, code string) string {
 	case code == RandCode:
 		return p
 	case hasRegion:
-		return regionPattern.ReplaceAllString(p, `${1}`+code)
+		return regionPattern.ReplaceAllStringFunc(p, func(m string) string {
+			sub := regionPattern.FindStringSubmatch(m)
+			if len(sub) < 3 {
+				return m
+			}
+			rep := code
+			// 若原代理商模板使用小写国家码（如 tnbproxy 的 -country-us），保持小写
+			if sub[2] == strings.ToLower(sub[2]) {
+				rep = strings.ToLower(code)
+			}
+			return sub[1] + rep
+		})
 	}
 
 	// 没有 region 段：插到 sid / session 标记之前，保持厂商格式
@@ -123,20 +204,46 @@ func RegionOf(proxy string) string {
 	return strings.ToUpper(m[2])
 }
 
-// Rotate rewrites the sid / session segment with a fresh token.
+// Rotate 从单行或多行代理池中轮询选一条，并重写 sid / session 段为新鲜随机值（原串为纯数字则保持纯数字）。
 func Rotate(proxy string) string {
-	out := Normalize(proxy)
+	out := PickProxy(proxy)
 	if out == "" {
 		return ""
 	}
 	out = sidPattern.ReplaceAllStringFunc(out, func(m string) string {
 		sub := sidPattern.FindStringSubmatch(m)
+		if digitsOnlyRe.MatchString(sub[2]) {
+			return sub[1] + randDigits(len(sub[2]))
+		}
 		return sub[1] + randToken(len(sub[2]))
 	})
 	if strings.HasPrefix(out, "socks5://") {
 		out = "socks5h://" + strings.TrimPrefix(out, "socks5://")
 	}
 	return out
+}
+
+func randDigits(n int) string {
+	if n <= 0 {
+		n = 7
+	}
+	const digits = "0123456789"
+	var b strings.Builder
+	b.Grow(n)
+	for i := 0; i < n; i++ {
+		idx, err := rand.Int(rand.Reader, big.NewInt(10))
+		if err != nil {
+			b.WriteByte(digits[i%10])
+			continue
+		}
+		// 首位避免 0
+		d := idx.Int64()
+		if i == 0 && d == 0 {
+			d = 1
+		}
+		b.WriteByte(digits[d])
+	}
+	return b.String()
 }
 
 func randToken(n int) string {
@@ -167,12 +274,28 @@ func HostOf(proxy string) string {
 	return proxy
 }
 
-// NewClient builds a fingerprinting client with a cookie jar and proxy.
+// NewClient builds a fingerprinting client with a cookie jar and proxy (defaults to Chrome_150).
 func NewClient(proxy string, ua string) (tls_client.HttpClient, error) {
-	p := Normalize(proxy)
+	return NewClientWithProfile(proxy, ua, "chrome_150")
+}
+
+// NewClientWithProfile builds a fingerprinting client matched to the given TLS profile name.
+func NewClientWithProfile(proxy string, ua string, profileName string) (tls_client.HttpClient, error) {
+	p := PickProxy(proxy)
 	jar, _ := cookiejar.New(nil)
+	cp := profiles.Chrome_150
+	switch strings.ToLower(strings.TrimSpace(profileName)) {
+	case "chrome_146":
+		cp = profiles.Chrome_146
+	case "chrome_152":
+		cp = profiles.Chrome_152
+	case "safari_16_0":
+		cp = profiles.Safari_16_0
+	case "chrome_133":
+		cp = profiles.Chrome_133
+	}
 	opts := []tls_client.HttpClientOption{
-		tls_client.WithClientProfile(profiles.Chrome_133),
+		tls_client.WithClientProfile(cp),
 		tls_client.WithTimeoutSeconds(45),
 		tls_client.WithRandomTLSExtensionOrder(),
 		tls_client.WithCookieJar(jar),
@@ -204,25 +327,53 @@ func NewMarker(log func(string)) *Marker {
 	return &Marker{Probe: Probe, Sleep: time.Sleep, Log: log}
 }
 
-// Acquire rotates sid and probes until an exit answers.
+// isProxyQuotaOrAuthErr detects proxy-level 403/407 errors (e.g. quota exhausted / auth failed).
+func isProxyQuotaOrAuthErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "non 200 code: 403") || strings.Contains(msg, "non 200 code: 407") || strings.Contains(msg, "Proxy Authentication Required")
+}
+
+// Acquire rotates sid and probes until an exit answers (supports multi-line proxy pools).
 func (m *Marker) Acquire(ctx context.Context, proxy string) (Exit, error) {
-	base := Normalize(proxy)
-	if base == "" {
+	pool := SplitProxies(proxy)
+	if len(pool) == 0 {
 		return Exit{}, fmt.Errorf("%w: empty proxy", ErrNoExit)
 	}
+	deadHosts := make(map[string]bool)
 	var last error
 	for round := 1; round <= maxProbeRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			return Exit{}, err
 		}
-		cand := Rotate(base)
+		var alive []string
+		for _, p := range pool {
+			if !deadHosts[HostOf(p)] {
+				alive = append(alive, p)
+			}
+		}
+		if len(alive) == 0 {
+			break
+		}
+		cand := Rotate(strings.Join(alive, "\n"))
 		ip, err := m.Probe(ctx, cand)
 		if err == nil && ip != "" {
 			return Exit{Proxy: cand, IP: ip}, nil
 		}
 		last = err
+		host := HostOf(cand)
 		if m.Log != nil {
-			m.Log(fmt.Sprintf("exit probe failed (%d/%d) %s: %v", round, maxProbeRounds, HostOf(cand), err))
+			m.Log(fmt.Sprintf("exit probe failed (%d/%d) %s: %v", round, maxProbeRounds, host, err))
+		}
+		if isProxyQuotaOrAuthErr(err) {
+			// 代理商返回 403/407（额度耗尽或鉴权失败），立即熔断该节点不再重试刷流量
+			deadHosts[host] = true
+			if len(alive) <= 1 {
+				break
+			}
+			continue
 		}
 		if m.Sleep != nil {
 			m.Sleep(jitterBase * time.Duration(round))
@@ -251,6 +402,9 @@ func Probe(ctx context.Context, proxy string) (string, error) {
 		resp, err := c.Do(req)
 		if err != nil {
 			last = err
+			if isProxyQuotaOrAuthErr(err) {
+				return "", last
+			}
 			continue
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))

@@ -5,7 +5,7 @@ import "context"
 // PendingMFAIDs 返回待绑双因子的账号。
 func (s *Store) PendingMFAIDs(ctx context.Context) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id FROM accounts WHERE totp_secret='' ORDER BY id DESC`)
+		`SELECT id FROM accounts WHERE deleted=0 AND totp_secret='' ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +33,7 @@ type FailedRow struct {
 func (s *Store) FailedMFA(ctx context.Context) ([]FailedRow, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, email, error, attempts FROM accounts
-		 WHERE mfa_state='fail' ORDER BY updated_at DESC`)
+		 WHERE deleted=0 AND mfa_state='fail' ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}

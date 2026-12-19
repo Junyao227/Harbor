@@ -3,9 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/chixi/harbor/internal/fingerprint"
 	"github.com/chixi/harbor/internal/netx"
 	"github.com/chixi/harbor/internal/pricing"
 	"github.com/chixi/harbor/internal/store"
@@ -40,64 +44,152 @@ func (s *Server) handleAccountPrice(w http.ResponseWriter, r *http.Request) {
 	st, _ := s.Store.GetSettings(r.Context())
 
 	type result struct {
-		ID       int64   `json:"id"`
-		Email    string  `json:"email"`
-		Country  string  `json:"country"`
-		Currency string  `json:"currency"`
-		Plus     float64 `json:"plus"`
-		Pro      float64 `json:"pro"`
-		Error    string  `json:"error,omitempty"`
+		ID         int64   `json:"id"`
+		Email      string  `json:"email"`
+		Country    string  `json:"country"`
+		Currency   string  `json:"currency"`
+		Plus       float64 `json:"plus"`
+		Pro        float64 `json:"pro"`
+		PromoState string  `json:"promo_state"`
+		PromoLabel string  `json:"promo_label"`
+		Error      string  `json:"error,omitempty"`
 	}
-	out := make([]result, 0, len(ids))
+	conc := st.PriceWatchConcurrency
+	if conc < 1 {
+		conc = 10
+	}
+	if conc > 100 {
+		conc = 100
+	}
+	out := make([]result, len(ids))
+	sem := make(chan struct{}, conc)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
 	ok, failed := 0, 0
 
-	for _, id := range ids {
-		acc, err := s.Store.GetAccount(r.Context(), id)
-		if err != nil {
-			failed++
-			continue
-		}
-		cc := netx.RegionOf(acc.Proxy)
-		if cc == "" || cc == netx.RandCode {
-			cc = st.Region
-		}
-		row := result{ID: id, Email: acc.Email, Country: cc}
-		if cc == "" || cc == netx.RandCode {
-			row.Error = "地区未知"
-			out = append(out, row)
-			failed++
-			continue
-		}
-
-		p, err := cl.Get(r.Context(), cc)
-		if err != nil {
-			row.Error = err.Error()
-			out = append(out, row)
-			failed++
-			continue
-		}
-		row.Currency = p.Currency
-		row.Plus = amount(p, "plus")
-		row.Pro = amount(p, "pro")
-		_ = s.Store.SetAccountPrice(r.Context(), id, store.PriceInfo{
-			Country: cc, Currency: p.Currency, Plus: row.Plus, Pro: row.Pro,
-			At: time.Now().Unix(),
-		})
-		out = append(out, row)
-		ok++
+	for idx, id := range ids {
+		wg.Add(1)
+		go func(i int, accID int64) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			acc, err := s.Store.GetAccount(r.Context(), accID)
+			if err != nil {
+				mu.Lock()
+				failed++
+				mu.Unlock()
+				return
+			}
+			promo, perr := s.checkPriceOne(r.Context(), accID)
+			row := result{
+				ID: accID, Email: acc.Email,
+				Country: promo.Country, Currency: promo.Currency,
+				Plus: promo.PlusAmount, Pro: promo.ProAmount,
+				PromoState: promo.State, PromoLabel: promo.Label,
+			}
+			if perr != nil {
+				row.Error = perr.Error()
+				mu.Lock()
+				failed++
+				out[i] = row
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			ok++
+			out[i] = row
+			mu.Unlock()
+		}(idx, id)
 	}
+	wg.Wait()
+	_ = cl
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": ok, "failed": failed, "rows": out,
 	})
 }
 
-// priceClient 复用带缓存的查价器。
+// priceClient 复用带缓存的查价器，并确保同步设置页的代理出口。
 func (s *Server) priceClient(*http.Request) *pricing.Client {
 	if s.Price == nil {
 		s.Price = pricing.New("")
 	}
+	if s.Store != nil {
+		if st, err := s.Store.GetSettings(context.Background()); err == nil && st.Proxy != "" {
+			s.Price.SetProxy(st.Proxy)
+		}
+	}
 	return s.Price
+}
+
+// checkPriceOne 用账号自己的登录态（accessToken）查询真实优惠资格（Plus/Team/Go 首月免费、折扣或无优惠）并落库。
+// 仅对 free（或未识别套餐）的账号执行查价；非 free 套餐自动跳过。
+func (s *Server) checkPriceOne(ctx context.Context, id int64) (pricing.AccountPromo, error) {
+	acc, err := s.Store.GetAccount(ctx, id)
+	if err != nil {
+		return pricing.AccountPromo{}, err
+	}
+	if acc.PlanType != "" && !strings.EqualFold(acc.PlanType, "free") {
+		return pricing.AccountPromo{
+			State:    "skipped_paid",
+			Label:    "非Free套餐跳过(" + strings.ToUpper(acc.PlanType) + ")",
+			PlanType: acc.PlanType,
+			Country:  acc.PriceCountry,
+		}, nil
+	}
+	st, _ := s.Store.GetSettings(ctx)
+	cc := acc.PriceCountry
+	if cc == "" || cc == netx.RandCode || cc == netx.MultiRandCode {
+		cc = netx.RegionOf(acc.Proxy)
+	}
+	if cc == "" || cc == netx.RandCode || cc == netx.MultiRandCode {
+		cc = st.Region
+	}
+	if cc == "" || cc == netx.RandCode || cc == netx.MultiRandCode {
+		cc = "US"
+	}
+
+	fpJSON := acc.FPJSON
+	if _, ok := fingerprint.Parse(fpJSON); !ok {
+		fp := fingerprint.NewForRegion(cc)
+		fpJSON = fp.Marshal()
+		_ = s.Store.SetAccountFP(ctx, id, fpJSON)
+	}
+
+	sessRaw, _, _ := s.Store.AccountSession(ctx, id)
+	token, aid := pricing.ExtractTokenAndAccountID(sessRaw, acc.Token)
+	cl := s.priceClient(nil)
+	promo := cl.CheckAccountPromoWithFP(ctx, token, aid, cc, fpJSON)
+
+	if promo.State == "banned" {
+		_ = s.Store.MarkAccountDeleted(ctx, id, promo.Error)
+		return promo, errors.New(promo.Error)
+	}
+	if promo.State == "error" {
+		return promo, errors.New(promo.Error)
+	}
+	if promo.State == "no_session" {
+		// 若该账号此前已确认过优惠资格，登录态临时失效时保留原优惠记录，等待会话巡检刷新后再复查
+		switch acc.PromoState {
+		case "eligible", "eligible_both", "team_free", "go_free", "team_1usd", "discount":
+			return promo, errors.New(promo.Label)
+		}
+	}
+
+	_ = s.Store.SetAccountPrice(ctx, id, store.PriceInfo{
+		Country:    promo.Country,
+		Currency:   promo.Currency,
+		Plus:       promo.PlusAmount,
+		Pro:        promo.ProAmount,
+		At:         time.Now().Unix(),
+		PromoState: promo.State,
+		PromoLabel: promo.Label,
+		PlanType:   promo.PlanType,
+	})
+	if promo.State == "no_session" {
+		return promo, errors.New(promo.Label)
+	}
+	return promo, nil
 }
 
 // amount 取某档月价，缺月价就退回年价。

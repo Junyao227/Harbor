@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"net/url"
@@ -216,10 +217,18 @@ func ExpandCustomEntries(entries []CustomEntry, aliasCount int, existing map[str
 }
 
 type customSlot struct {
-	entry    CustomEntry
-	lastID   string
-	lastRec  string
-	released bool
+	entry     CustomEntry
+	proxy     string
+	seenKeys  map[string]struct{}
+	seenCodes map[string]struct{}
+	released  bool
+}
+
+func msgKey(m customMessage) string {
+	if m.ID != "" {
+		return "id:" + m.ID
+	}
+	return "rec:" + m.ReceivedAt + "|sub:" + m.Subject + "|code:" + extractCodeFromMessage(m)
 }
 
 // CustomSource 实现基于自定义邮箱列表的取号与收码源。
@@ -243,8 +252,22 @@ func NewCustomSource(entries []CustomEntry) *CustomSource {
 	}
 }
 
-// Acquire 从自定义列表中取出一个当前取码 URL 空闲的邮箱，并记录已有邮件 ID 避免读到旧验证码。
+// SetProxy 为指定订单绑定账号自己的独立代理（实现一号一 IP 访问自定义邮箱 API）。
+func (cs *CustomSource) SetProxy(order int64, proxy string) {
+	cs.mu.Lock()
+	if slot := cs.slots[order]; slot != nil {
+		slot.proxy = proxy
+	}
+	cs.mu.Unlock()
+}
+
+// Acquire 从自定义列表中取出一个当前取码 URL 空闲的邮箱，并记录已有邮件指纹避免读到旧验证码。
 func (cs *CustomSource) Acquire(ctx context.Context) (string, int64, error) {
+	return cs.AcquireWithProxy(ctx, "")
+}
+
+// AcquireWithProxy 取出一个自定义邮箱，并绑定账号独立代理用于收件箱快照与后续轮询（一号一 IP）。
+func (cs *CustomSource) AcquireWithProxy(ctx context.Context, proxy string) (string, int64, error) {
 	var entry CustomEntry
 	var oid int64
 	var slot *customSlot
@@ -268,7 +291,12 @@ func (cs *CustomSource) Acquire(ctx context.Context) (string, int64, error) {
 			cs.inUse[entry.URL] = true
 			cs.nextID++
 			oid = cs.nextID
-			slot = &customSlot{entry: entry}
+			slot = &customSlot{
+				entry:     entry,
+				proxy:     proxy,
+				seenKeys:  make(map[string]struct{}),
+				seenCodes: make(map[string]struct{}),
+			}
 			cs.slots[oid] = slot
 			cs.mu.Unlock()
 			break
@@ -283,19 +311,49 @@ func (cs *CustomSource) Acquire(ctx context.Context) (string, int64, error) {
 		}
 	}
 
-	// 记录当前最新邮件 ID，后续只接收新到达的验证码邮件。
-	snapCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	if msgs, err := fetchCustomMessages(snapCtx, entry.URL); err == nil && len(msgs) > 0 {
-		cs.mu.Lock()
-		slot.lastID = msgs[0].ID
-		slot.lastRec = msgs[0].ReceivedAt
-		cs.mu.Unlock()
-	}
+	// 开始前先校验邮箱 API 链接内是否已有历史验证码，记录所有已有邮件指纹与旧验证码（最多重试 2 次防瞬时波动），
+	// 后续收码时若与旧验证码一致则忽略并继续等够完整超时时间。
+	cs.snapshotSlot(ctx, slot)
 	return entry.Email, oid, nil
 }
 
-// WaitCode 轮询自定义邮箱 API 提取新的 6 位验证码。
+// snapshotSlot 拉取当前邮箱 API 内容，记录所有已存在的邮件指纹与验证码，避免误用旧码。
+func (cs *CustomSource) snapshotSlot(ctx context.Context, slot *customSlot) {
+	if slot == nil {
+		return
+	}
+	cs.mu.Lock()
+	useProxy := slot.proxy
+	rawURL := slot.entry.URL
+	cs.mu.Unlock()
+
+	for attempt := 0; attempt < 2; attempt++ {
+		snapCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		msgs, err := fetchCustomMessages(snapCtx, rawURL, useProxy)
+		cancel()
+		if err == nil {
+			if len(msgs) > 0 {
+				cs.mu.Lock()
+				for _, m := range msgs {
+					slot.seenKeys[msgKey(m)] = struct{}{}
+					if code := extractCodeFromMessage(m); code != "" {
+						slot.seenCodes[code] = struct{}{}
+					}
+				}
+				cs.mu.Unlock()
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(600 * time.Millisecond):
+		}
+	}
+}
+
+// WaitCode 轮询自定义邮箱 API 提取新的 6 位验证码（优先走该账号独立代理，实现一号一 IP）。
+// 若收到的验证码与开始前记录的旧验证码一致，则忽略并继续等待直至新验证码到达或等满超时（2 分钟）。
 func (cs *CustomSource) WaitCode(ctx context.Context, order int64, timeout time.Duration) string {
 	cs.mu.Lock()
 	slot := cs.slots[order]
@@ -306,40 +364,35 @@ func (cs *CustomSource) WaitCode(ctx context.Context, order int64, timeout time.
 
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		cs.mu.Lock()
+		useProxy := slot.proxy
+		cs.mu.Unlock()
 		pollCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		msgs, err := fetchCustomMessages(pollCtx, slot.entry.URL)
+		msgs, err := fetchCustomMessages(pollCtx, slot.entry.URL, useProxy)
 		cancel()
 		if err == nil && len(msgs) > 0 {
-			cs.mu.Lock()
-			prevID := slot.lastID
-			prevRec := slot.lastRec
-			cs.mu.Unlock()
-
 			for _, m := range msgs {
-				// 跳过取号前已经存在的旧邮件
-				if prevID != "" && m.ID != "" && m.ID == prevID {
-					continue
-				}
-				if prevID == "" && prevRec != "" && m.ReceivedAt == prevRec {
-					continue
-				}
-				if code := extractCodeFromMessage(m); code != "" {
-					cs.mu.Lock()
-					if m.ID != "" {
-						slot.lastID = m.ID
-					}
-					if m.ReceivedAt != "" {
-						slot.lastRec = m.ReceivedAt
-					}
+				k := msgKey(m)
+				code := extractCodeFromMessage(m)
+				cs.mu.Lock()
+				_, seenKey := slot.seenKeys[k]
+				_, seenCode := slot.seenCodes[code]
+				if code == "" || seenKey || seenCode {
+					// 与初始旧验证码一致或已处理过，记录指纹并跳过，继续等满 2 分钟
+					slot.seenKeys[k] = struct{}{}
 					cs.mu.Unlock()
-					return code
+					continue
 				}
+				slot.seenKeys[k] = struct{}{}
+				slot.seenCodes[code] = struct{}{}
+				cs.mu.Unlock()
+				return code
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return ""
-		case <-time.After(3 * time.Second):
+		case <-time.After(4 * time.Second):
 		}
 	}
 	return ""
@@ -354,10 +407,15 @@ func (cs *CustomSource) release(order int64) {
 	}
 }
 
-// Done / Cancel 释放同源邮箱占用锁；MarkNext 满足 CreditSource 接口。
-func (cs *CustomSource) Done(ctx context.Context, order int64)     { cs.release(order) }
-func (cs *CustomSource) Cancel(ctx context.Context, order int64)   { cs.release(order) }
-func (cs *CustomSource) MarkNext(ctx context.Context, order int64) {}
+// Done / Cancel 释放同源邮箱占用锁；MarkNext 在写密码发新邮件前再做一次旧码快照。
+func (cs *CustomSource) Done(ctx context.Context, order int64)   { cs.release(order) }
+func (cs *CustomSource) Cancel(ctx context.Context, order int64) { cs.release(order) }
+func (cs *CustomSource) MarkNext(ctx context.Context, order int64) {
+	cs.mu.Lock()
+	slot := cs.slots[order]
+	cs.mu.Unlock()
+	cs.snapshotSlot(ctx, slot)
+}
 
 type customMessage struct {
 	ID         string `json:"id"`
@@ -368,28 +426,48 @@ type customMessage struct {
 	HTMLBody   string `json:"html_body"`
 }
 
-func fetchCustomMessages(ctx context.Context, rawURL string) ([]customMessage, error) {
+func fetchCustomMessages(ctx context.Context, rawURL, proxy string) ([]customMessage, error) {
 	targetURL := toJSONFeedURL(rawURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, err
+	doFetch := func(useProxy string) ([]byte, int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("accept", "application/json, text/html;q=0.9, */*;q=0.8")
+		cl, err := netx.NewClient(useProxy, "")
+		if err != nil {
+			return nil, 0, err
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		return raw, resp.StatusCode, err
 	}
-	req.Header.Set("accept", "application/json, text/html;q=0.9, */*;q=0.8")
-	cl, err := netx.NewClient("", "")
-	if err != nil {
-		return nil, err
-	}
-	resp, err := cl.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+
+	// 直连拉取自定义邮箱接口，避免轮询消耗付费住宅代理流量
+	raw, _, err := doFetch("")
 	if err != nil {
 		return nil, err
 	}
 
-	// 1. 优先按标准 JSON 结构解析（如 api.wdmail.top f=json）
+	return parseCustomMessages(raw), nil
+}
+
+// parseCustomMessages 兼容多种自定义邮箱取码接口返回格式：
+//  1. 标准列表结构（如 api.wdmail.top: {"code":0,"data":{"messages":[...]}}）
+//  2. 通用单码/对象/数组 JSON（如 gapi.mailsapi.com: {"code":200,"data":"123456"} 或 {"code":200,"data":{"code":"123456",...}}）
+//  3. 等待状态 JSON（如 {"code":601,"message":"Waiting for verification code","data":null} -> 返回 nil）
+//  4. 兜底 HTML / 纯文本
+func parseCustomMessages(raw []byte) []customMessage {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil
+	}
+
+	// 1. 优先按标准 messages 数组结构解析（如 api.wdmail.top f=json）
 	var env struct {
 		Code int `json:"code"`
 		Data struct {
@@ -399,21 +477,126 @@ func fetchCustomMessages(ctx context.Context, rawURL string) ([]customMessage, e
 	}
 	if err := json.Unmarshal(raw, &env); err == nil {
 		if len(env.Data.Messages) > 0 {
-			return env.Data.Messages, nil
+			return env.Data.Messages
 		}
 		if len(env.Messages) > 0 {
-			return env.Messages, nil
+			return env.Messages
 		}
-		// 合法 JSON 但暂时无邮件
-		return nil, nil
 	}
 
-	// 2. 兜底：若第三方接口直接返回 HTML/纯文本
-	body := string(raw)
-	if strings.TrimSpace(body) == "" {
-		return nil, nil
+	// 2. 通用 JSON 结构解析（兼容 gapi.mailsapi.com 等直接返回 data 字符串/对象/数组或顶层字段的接口）
+	var generic any
+	if err := json.Unmarshal(raw, &generic); err == nil {
+		switch v := generic.(type) {
+		case map[string]any:
+			if dataVal, hasData := v["data"]; hasData && dataVal != nil {
+				if msgs := extractMessagesFromAny(dataVal); len(msgs) > 0 {
+					return msgs
+				}
+			}
+			// 若 data 为空/不存在，尝试从顶层字段提取（例如 {"verification_code":"123456"}）
+			if cm, ok := mapToCustomMessage(v); ok && extractCodeFromMessage(cm) != "" {
+				return []customMessage{cm}
+			}
+			return nil
+		case []any:
+			return extractMessagesFromAny(v)
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return []customMessage{{TextBody: v}}
+			}
+			return nil
+		}
+		return nil
 	}
-	return []customMessage{{ID: "", HTMLBody: body}}, nil
+
+	// 3. 兜底：若第三方接口直接返回 HTML/纯文本
+	return []customMessage{{ID: "", HTMLBody: trimmed}}
+}
+
+func extractMessagesFromAny(val any) []customMessage {
+	switch d := val.(type) {
+	case string:
+		if strings.TrimSpace(d) != "" {
+			return []customMessage{{TextBody: d}}
+		}
+	case float64:
+		if d > 0 {
+			return []customMessage{{TextBody: fmt.Sprintf("%.0f", d)}}
+		}
+	case map[string]any:
+		if cm, ok := mapToCustomMessage(d); ok {
+			return []customMessage{cm}
+		}
+	case []any:
+		var out []customMessage
+		for _, elem := range d {
+			out = append(out, extractMessagesFromAny(elem)...)
+		}
+		return out
+	}
+	return nil
+}
+
+func mapToCustomMessage(m map[string]any) (customMessage, bool) {
+	strOf := func(keys ...string) string {
+		for _, k := range keys {
+			v, ok := m[k]
+			if !ok || v == nil {
+				continue
+			}
+			switch tv := v.(type) {
+			case string:
+				if s := strings.TrimSpace(tv); s != "" {
+					return s
+				}
+			case float64:
+				return fmt.Sprintf("%.0f", tv)
+			}
+		}
+		return ""
+	}
+
+	cm := customMessage{
+		ID:         strOf("id", "msg_id", "message_id"),
+		Subject:    strOf("subject", "title"),
+		Sender:     strOf("sender", "from"),
+		ReceivedAt: strOf("received_at", "created_at", "time", "date", "timestamp"),
+		HTMLBody:   strOf("html_body", "html"),
+	}
+
+	var parts []string
+	// 显式验证码字段优先（注意避免把 200/601 这类接口状态码误当验证码，只收 6 位纯数字或明确字段）
+	for _, k := range []string{"verification_code", "verify_code", "otp", "captcha", "code"} {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		s := ""
+		switch tv := v.(type) {
+		case string:
+			s = strings.TrimSpace(tv)
+		case float64:
+			s = fmt.Sprintf("%.0f", tv)
+		}
+		if s == "" {
+			continue
+		}
+		if k == "code" && len(s) != 6 {
+			continue
+		}
+		parts = append(parts, s)
+	}
+	for _, k := range []string{"text_body", "text", "content", "body", "snippet", "mail_content"} {
+		if s := strOf(k); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	cm.TextBody = strings.Join(parts, " ")
+	if cm.Subject == "" && cm.TextBody == "" && cm.HTMLBody == "" {
+		return customMessage{}, false
+	}
+	return cm, true
 }
 
 func extractCodeFromMessage(m customMessage) string {

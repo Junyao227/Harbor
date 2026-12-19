@@ -26,7 +26,7 @@ type Dict = Record<string, [zh: string, en: string]>
 
 // 每个键的顺序是 [中文, English]
 const dict: Dict = {
-  'app.subtitle': ['批量开户工作台', 'Bulk account console'],
+  'app.subtitle': ['暴龙兽商户开户平台', 'Greymon Merchant Console'],
 
   'nav.group.run': ['运行', 'Run'],
   'nav.workbench': ['工作台', 'Workbench'],
@@ -182,6 +182,7 @@ const dict: Dict = {
   'async.q3': ['Q3 提交双因子登记', 'Q3 Enroll 2FA'],
   'async.q4': ['Q4 动态码激活', 'Q4 Activate code'],
   'async.q5': ['Q5 收尾确认', 'Q5 Finalize'],
+  'async.q6': ['Q6 绑定手机号', 'Q6 Add Phone'],
   'async.empty': ['空', 'empty'],
 
   'lang.switch': ['EN', '中文'],

@@ -42,9 +42,33 @@ type httpClient interface {
 }
 
 // New 用给定出口建会话。
+type fpCtxKey struct{}
+
+// WithProfile 将账号的固定设备指纹绑定到上下文，后续 flow.New 会优先复用该设备指纹。
+func WithProfile(ctx context.Context, p fingerprint.Profile) context.Context {
+	return context.WithValue(ctx, fpCtxKey{}, p)
+}
+
+// ProfileFromContext 从上下文读取绑定的固定设备指纹。
+func ProfileFromContext(ctx context.Context) (fingerprint.Profile, bool) {
+	if ctx == nil {
+		return fingerprint.Profile{}, false
+	}
+	p, ok := ctx.Value(fpCtxKey{}).(fingerprint.Profile)
+	return p, ok && p.DeviceID != "" && p.UA != ""
+}
+
+// New 造一个绑定出口的会话；若上下文携带账号固定指纹则复用之，否则按代理地区生成新指纹。
 func New(ctx context.Context, proxy string) (*Session, error) {
-	p := fingerprint.New()
-	c, err := netx.NewClient(proxy, p.UA)
+	if p, ok := ProfileFromContext(ctx); ok {
+		return NewWithProfile(ctx, proxy, p)
+	}
+	return NewWithProfile(ctx, proxy, fingerprint.NewForRegion(netx.RegionOf(proxy)))
+}
+
+// NewWithProfile 使用指定设备指纹造一个绑定出口的会话。
+func NewWithProfile(ctx context.Context, proxy string, p fingerprint.Profile) (*Session, error) {
+	c, err := netx.NewClientWithProfile(proxy, p.UA, p.TLSProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +101,61 @@ func (s *Session) hdr(extra map[string]string) http.Header {
 	}
 	for k, v := range extra {
 		h.Set(k, v)
+	}
+	// 按当前账号的浏览器类型（Chrome / Safari）固定 HTTP/2 伪头与普通头顺序，避免 Go map 遍历乱序特征
+	if s.Profile.IsSafari {
+		h[http.PHeaderOrderKey] = []string{":method", ":scheme", ":path", ":authority"}
+		h[http.HeaderOrderKey] = []string{
+			"accept",
+			"content-type",
+			"content-length",
+			"origin",
+			"authorization",
+			"chatgpt-account-id",
+			"oai-device-id",
+			"oai-did",
+			"oai-language",
+			"x-access-flow-invocation-id",
+			"openai-sentinel-token",
+			"openai-sentinel-so-token",
+			"user-agent",
+			"referer",
+			"upgrade-insecure-requests",
+			"sec-fetch-dest",
+			"sec-fetch-mode",
+			"sec-fetch-site",
+			"accept-language",
+			"accept-encoding",
+			"cookie",
+		}
+	} else {
+		h[http.PHeaderOrderKey] = []string{":method", ":authority", ":scheme", ":path"}
+		h[http.HeaderOrderKey] = []string{
+			"content-length",
+			"sec-ch-ua-platform",
+			"sec-ch-ua",
+			"sec-ch-ua-mobile",
+			"user-agent",
+			"authorization",
+			"chatgpt-account-id",
+			"oai-device-id",
+			"oai-did",
+			"oai-language",
+			"x-access-flow-invocation-id",
+			"openai-sentinel-token",
+			"openai-sentinel-so-token",
+			"content-type",
+			"accept",
+			"upgrade-insecure-requests",
+			"origin",
+			"sec-fetch-site",
+			"sec-fetch-mode",
+			"sec-fetch-dest",
+			"referer",
+			"accept-encoding",
+			"accept-language",
+			"cookie",
+		}
 	}
 	return h
 }

@@ -3,11 +3,11 @@ import { onMounted, onUnmounted, ref } from 'vue'
 
 import { lang, tf, toggleLang } from './i18n'
 
-const counts = ref({ mfa: 0, plain: 0 })
+const counts = ref({ mfa: 0, plain: 0, no_phone: 0, normal: 0 })
 const ready = ref(false)
 
 const verInfo = ref({
-  current_version: 'v1.1.0',
+  current_version: '暴龙兽v1.3.0',
   current_commit: '',
   latest_display: '',
   latest_commit: '',
@@ -130,9 +130,11 @@ onUnmounted(() => {
   <div v-else class="shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">H</div>
-        <div>
-          <div class="brand-name">Harbor</div>
+        <div class="brand-mark brand-mark-img">
+          <img src="/logo-160.png" alt="恶小梦" />
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">恶小梦</div>
           <div class="brand-meta">{{ tf('app.subtitle', {}) }}</div>
           <div class="brand-ver-row">
             <button
@@ -142,7 +144,7 @@ onUnmounted(() => {
               :disabled="verChecking || verUpdating"
               @click="checkUpdate(true)"
             >
-              {{ verChecking ? '检查中…' : verInfo.current_version || 'v1.1.0' }}
+              {{ verChecking ? '检查中…' : verInfo.current_version || '暴龙兽v1.3.0' }}
             </button>
             <span v-if="verNote" class="brand-ver-note">{{ verNote }}</span>
             <button
@@ -162,13 +164,21 @@ onUnmounted(() => {
         <RouterLink to="/" exact-active-class="active">{{ tf('nav.workbench', {}) }}</RouterLink>
         <RouterLink to="/async" active-class="active">
           {{ tf('nav.async', {}) }}
-          <span class="pill">Q1–Q5</span>
+          <span class="pill">Q1–Q6</span>
         </RouterLink>
         <div class="nav-group">{{ tf('nav.group.data', {}) }}</div>
         <RouterLink to="/accounts" active-class="active">
           {{ tf('nav.accounts', {}) }}
           <span class="pill">{{ counts.mfa + counts.plain }}</span>
         </RouterLink>
+        <RouterLink to="/phone" active-class="active">
+          接码
+          <span v-if="counts.no_phone" class="pill">{{ counts.no_phone }}</span>
+        </RouterLink>
+        <RouterLink to="/phone-stats" active-class="active">接码国家计数</RouterLink>
+        <RouterLink to="/promo-stats" active-class="active">优惠国家计数</RouterLink>
+        <RouterLink to="/session-watch" active-class="active">定时会话巡检</RouterLink>
+        <RouterLink to="/price-watch" active-class="active">自动查优惠价</RouterLink>
         <RouterLink to="/oauth" active-class="active">{{ tf('nav.oauth', {}) }}</RouterLink>
         <div class="nav-group">{{ tf('nav.group.config', {}) }}</div>
         <RouterLink to="/settings" active-class="active">{{ tf('nav.settings', {}) }}</RouterLink>

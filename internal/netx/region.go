@@ -1,6 +1,10 @@
 package netx
 
-import "strings"
+import (
+	"crypto/rand"
+	"math/big"
+	"strings"
+)
 
 // Region is one exit region the proxy provider offers.
 //
@@ -16,10 +20,26 @@ type Region struct {
 // selecting it strips the region segment entirely.
 const RandCode = "RAND"
 
+// MultiRandCode randomly rotates among the curated 11 target countries per account.
+const MultiRandCode = "MULTI"
+
+// MultiRegions is the curated 11-country pool for MultiRandCode rotation.
+var MultiRegions = []string{"US", "MX", "JP", "VN", "IN", "AU", "DE", "FR", "NL", "BR", "PH"}
+
+// PickMultiRegion returns a uniformly random country code from MultiRegions.
+func PickMultiRegion() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(MultiRegions))))
+	if err != nil {
+		return MultiRegions[0]
+	}
+	return MultiRegions[n.Int64()]
+}
+
 // regionTable is ordered by importance: the ones people actually pick first,
 // then everything else alphabetically.
 var regionTable = []Region{
 	{RandCode, "全球随机", "Global (random)"},
+	{MultiRandCode, "多国轮换（美/墨/日/越/印/澳/德/法/荷/巴/菲）", "Multi-country rotate (11)"},
 
 	{"US", "美国", "United States"},
 	{"DE", "德国", "Germany"},

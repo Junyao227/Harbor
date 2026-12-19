@@ -24,9 +24,12 @@ func TestRegionTableOrdering(t *testing.T) {
 	if list[0].Code != RandCode {
 		t.Fatalf("first entry should be random, got %s", list[0].Code)
 	}
+	if list[1].Code != MultiRandCode {
+		t.Fatalf("second entry should be multi random, got %s", list[1].Code)
+	}
 	// 常见的几个必须靠前，便于选择
 	head := map[string]bool{}
-	for _, r := range list[:9] {
+	for _, r := range list[:10] {
 		head[r.Code] = true
 	}
 	for _, code := range []string{"US", "DE", "SG", "FR", "GB", "JP", "TH", "VN"} {
@@ -68,7 +71,7 @@ func TestWithRegionRandStripsSegment(t *testing.T) {
 func TestWithRegionAllCodes(t *testing.T) {
 	in := "socks5://u-region-US-sid-ABC:p@h:3010"
 	for _, r := range Regions() {
-		if r.Code == RandCode {
+		if r.Code == RandCode || r.Code == MultiRandCode {
 			continue
 		}
 		got := WithRegion(in, r.Code)

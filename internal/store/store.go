@@ -58,7 +58,7 @@ func (s *Store) Close() error { return s.db.Close() }
 // DB 暴露底层句柄给上层测试用。
 func (s *Store) DB() *sql.DB { return s.db }
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 func (s *Store) migrate(ctx context.Context) error {
 	stmts := []string{
@@ -76,6 +76,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			default_wait INTEGER NOT NULL DEFAULT 5,
 			add_password INTEGER NOT NULL DEFAULT 1,
 			add_mfa INTEGER NOT NULL DEFAULT 1,
+			add_phone INTEGER NOT NULL DEFAULT 0,
+			phone_service TEXT NOT NULL DEFAULT 'dr',
+			phone_min_price REAL NOT NULL DEFAULT 0.03,
+			phone_max_price REAL NOT NULL DEFAULT 0.09,
+			phone_country TEXT NOT NULL DEFAULT '',
+			auto_session_check INTEGER NOT NULL DEFAULT 1,
+			session_check_hours REAL NOT NULL DEFAULT 6,
+			session_watch_concurrency INTEGER NOT NULL DEFAULT 5,
+			price_watch_concurrency INTEGER NOT NULL DEFAULT 10,
 			updated_at INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS accounts (
@@ -97,8 +106,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			price_plus REAL NOT NULL DEFAULT 0,
 			price_pro REAL NOT NULL DEFAULT 0,
 			price_at INTEGER NOT NULL DEFAULT 0,
+			promo_state TEXT NOT NULL DEFAULT '',
+			promo_label TEXT NOT NULL DEFAULT '',
+			plan_type TEXT NOT NULL DEFAULT '',
 			session_json TEXT NOT NULL DEFAULT '',
 			session_at INTEGER NOT NULL DEFAULT 0,
+			session_checked_at INTEGER NOT NULL DEFAULT 0,
+			phone TEXT NOT NULL DEFAULT '',
+			phone_country TEXT NOT NULL DEFAULT '',
+			phone_state TEXT NOT NULL DEFAULT '',
+			deleted INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
@@ -129,10 +146,69 @@ func (s *Store) migrate(ctx context.Context) error {
 			ok INTEGER NOT NULL DEFAULT 0,
 			fail INTEGER NOT NULL DEFAULT 0
 		)`,
+		`CREATE TABLE IF NOT EXISTS phone_country_stats (
+			country_id TEXT PRIMARY KEY,
+			country_name TEXT NOT NULL DEFAULT '',
+			ok_count INTEGER NOT NULL DEFAULT 0,
+			fail_count INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS phone_provider_stats (
+			country_id TEXT NOT NULL,
+			provider_id TEXT NOT NULL,
+			ok_count INTEGER NOT NULL DEFAULT 0,
+			fail_count INTEGER NOT NULL DEFAULT 0,
+			consecutive_fails INTEGER NOT NULL DEFAULT 0,
+			cooldown_until INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (country_id, provider_id)
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("schema: %w", err)
+		}
+	}
+	// 确保 accounts 包含 deleted、session_checked_at、promo_state、promo_label、plan_type 列（兼容已有库）
+	for _, c := range []struct{ name, decl string }{
+		{"deleted", "INTEGER NOT NULL DEFAULT 0"},
+		{"session_checked_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"promo_state", "TEXT NOT NULL DEFAULT ''"},
+		{"promo_label", "TEXT NOT NULL DEFAULT ''"},
+		{"plan_type", "TEXT NOT NULL DEFAULT ''"},
+		{"fp_json", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var n int
+		_ = s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name=?`, c.name).Scan(&n)
+		if n == 0 {
+			_, _ = s.db.ExecContext(ctx, `ALTER TABLE accounts ADD COLUMN `+c.name+` `+c.decl)
+		}
+	}
+	// 确保 settings 包含定时会话巡检与并发配置列（兼容已有库）
+	for _, c := range []struct{ name, decl string }{
+		{"auto_session_check", "INTEGER NOT NULL DEFAULT 1"},
+		{"session_check_hours", "REAL NOT NULL DEFAULT 6"},
+		{"session_watch_concurrency", "INTEGER NOT NULL DEFAULT 5"},
+		{"price_watch_concurrency", "INTEGER NOT NULL DEFAULT 10"},
+	} {
+		var n int
+		_ = s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('settings') WHERE name=?`, c.name).Scan(&n)
+		if n == 0 {
+			_, _ = s.db.ExecContext(ctx, `ALTER TABLE settings ADD COLUMN `+c.name+` `+c.decl)
+		}
+	}
+	// 确保 phone_provider_stats 包含连续失败与冷却截止列（兼容已有库）
+	for _, c := range []struct{ name, decl string }{
+		{"consecutive_fails", "INTEGER NOT NULL DEFAULT 0"},
+		{"cooldown_until", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var n int
+		_ = s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pragma_table_info('phone_provider_stats') WHERE name=?`, c.name).Scan(&n)
+		if n == 0 {
+			_, _ = s.db.ExecContext(ctx, `ALTER TABLE phone_provider_stats ADD COLUMN `+c.name+` `+c.decl)
 		}
 	}
 	var cur int
@@ -156,7 +232,7 @@ func (s *Store) migrate(ctx context.Context) error {
 				return fmt.Errorf("migrate v2: %w", err)
 			}
 		}
-		// v3：账号表补查价字段（旧库没有）
+		// v3 & v4：账号表补查价与手机号字段
 		cols := []struct{ name, decl string }{
 			{"price_country", "TEXT NOT NULL DEFAULT ''"},
 			{"price_currency", "TEXT NOT NULL DEFAULT ''"},
@@ -165,6 +241,9 @@ func (s *Store) migrate(ctx context.Context) error {
 			{"price_at", "INTEGER NOT NULL DEFAULT 0"},
 			{"session_json", "TEXT NOT NULL DEFAULT ''"},
 			{"session_at", "INTEGER NOT NULL DEFAULT 0"},
+			{"phone", "TEXT NOT NULL DEFAULT ''"},
+			{"phone_country", "TEXT NOT NULL DEFAULT ''"},
+			{"phone_state", "TEXT NOT NULL DEFAULT ''"},
 		}
 		for _, c := range cols {
 			var n int
@@ -173,7 +252,26 @@ func (s *Store) migrate(ctx context.Context) error {
 			if n == 0 {
 				if _, err := s.db.ExecContext(ctx,
 					`ALTER TABLE accounts ADD COLUMN `+c.name+` `+c.decl); err != nil {
-					return fmt.Errorf("migrate v3 %s: %w", c.name, err)
+					return fmt.Errorf("migrate accounts %s: %w", c.name, err)
+				}
+			}
+		}
+		// v4：设置表补 add-phone 相关字段
+		scols := []struct{ name, decl string }{
+			{"add_phone", "INTEGER NOT NULL DEFAULT 0"},
+			{"phone_service", "TEXT NOT NULL DEFAULT 'dr'"},
+			{"phone_min_price", "REAL NOT NULL DEFAULT 0.03"},
+			{"phone_max_price", "REAL NOT NULL DEFAULT 0.09"},
+			{"phone_country", "TEXT NOT NULL DEFAULT ''"},
+		}
+		for _, c := range scols {
+			var n int
+			_ = s.db.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM pragma_table_info('settings') WHERE name=?`, c.name).Scan(&n)
+			if n == 0 {
+				if _, err := s.db.ExecContext(ctx,
+					`ALTER TABLE settings ADD COLUMN `+c.name+` `+c.decl); err != nil {
+					return fmt.Errorf("migrate settings %s: %w", c.name, err)
 				}
 			}
 		}

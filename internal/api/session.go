@@ -10,8 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chixi/harbor/internal/fingerprint"
 	"github.com/chixi/harbor/internal/flow"
 	"github.com/chixi/harbor/internal/netx"
+	"github.com/chixi/harbor/internal/store"
 )
 
 // sessionSummary 是从 /api/auth/session 里挑出来给界面看的字段。
@@ -88,6 +90,18 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// RefreshSessionAfterMFA 在 Q5 绑完 2FA 后立刻用账号固定 Mac 指纹换取带 2FA 认证的长效会话。
+func (s *Server) RefreshSessionAfterMFA(ctx context.Context, id int64) {
+	res := s.refreshSession(ctx, id)
+	if res.OK {
+		if s.Hub != nil {
+			s.Hub.Logf("%s 2FA 绑定后已保存长效会话（Session）", res.Email)
+		}
+	} else if s.Hub != nil && res.Error != "" {
+		s.Hub.Logf("%s 2FA 后刷新会话失败（后台巡检会自动补刷）：%s", res.Email, res.Error)
+	}
+}
+
 // refreshSession 对单个账号执行一次会话刷新。
 func (s *Server) refreshSession(ctx context.Context, id int64) sessionRow {
 	res := sessionRow{ID: id}
@@ -104,14 +118,35 @@ func (s *Server) refreshSession(ctx context.Context, id int64) sessionRow {
 
 	st, _ := s.Store.GetSettings(ctx)
 
-	// 账号自带的代理 sid 常常过期，连不上就换成设置里的新出口重试一次
-	proxies := []string{acc.Proxy}
+	// 终身 1 号 1 固定设备指纹：读取已绑定的设备指纹；老号首次刷新时生成并固化落库。
+	fp, hasFP := fingerprint.Parse(acc.FPJSON)
+	if !hasFP {
+		reg := acc.PriceCountry
+		if reg == "" || reg == netx.RandCode {
+			reg = netx.RegionOf(acc.Proxy)
+		}
+		if reg == "" || reg == netx.RandCode {
+			reg = st.Region
+		}
+		fp = fingerprint.NewForRegion(reg)
+		_ = s.Store.SetAccountFP(ctx, id, fp.Marshal())
+	}
+	ctx = flow.WithProfile(ctx, fp)
+
+	// 优先使用设置里新鲜轮换的 sid 出口（避免账号旧 sid 过期导致请求间漂移 IP 触发 409），
+	// 准备两份独立的新出口，遇到网络错误或 409 会话失效时自动换新出口重试一次。
+	var proxies []string
 	if st.Proxy != "" {
 		region := netx.RegionOf(acc.Proxy)
 		if region == "" || region == netx.RandCode {
 			region = st.Region
 		}
-		proxies = append(proxies, netx.WithRegion(netx.Rotate(st.Proxy), region))
+		proxies = append(proxies,
+			netx.WithRegion(netx.Rotate(st.Proxy), region),
+			netx.WithRegion(netx.Rotate(st.Proxy), region),
+		)
+	} else if acc.Proxy != "" {
+		proxies = append(proxies, acc.Proxy)
 	}
 
 	var (
@@ -128,12 +163,18 @@ func (s *Server) refreshSession(ctx context.Context, id int64) sessionRow {
 		if lastErr == nil {
 			break
 		}
-		// 只有网络层的问题才值得换出口重试
-		if !transportErr(lastErr) {
+		if store.IsAccountDeletedErr(lastErr) {
+			break
+		}
+		// 网络错误或 409 会话失效（代理漂移 IP）值得换新 sid 出口重试
+		if !transportErr(lastErr) && !strings.Contains(lastErr.Error(), "409") && !strings.Contains(lastErr.Error(), "no longer valid") {
 			break
 		}
 	}
 	if lastErr != nil {
+		if store.IsAccountDeletedErr(lastErr) {
+			_ = s.Store.MarkAccountDeleted(ctx, id, lastErr.Error())
+		}
 		res.Error = lastErr.Error()
 		return res
 	}
@@ -141,6 +182,9 @@ func (s *Server) refreshSession(ctx context.Context, id int64) sessionRow {
 	_ = s.Store.SetAccountSession(ctx, id, string(raw), time.Now().Unix())
 	if sum.Country != "" {
 		_ = s.Store.SetAccountCountry(ctx, id, sum.Country)
+	}
+	if sum.Plan != "" {
+		_ = s.Store.SetAccountPlan(ctx, id, strings.ToLower(strings.TrimSpace(sum.Plan)))
 	}
 	if token != "" {
 		_ = s.Store.SetAccountToken(ctx, id, token)

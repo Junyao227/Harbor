@@ -11,12 +11,17 @@ type View = {
   proxy_masked: string
   has_api_key: boolean
   proxy_host: string
+  proxy_count?: number
   region: string
   domain: string
   default_jobs: number
   default_wait: number
   add_password: boolean
   add_mfa: boolean
+  auto_session_check: boolean
+  session_check_hours: number
+  session_watch_concurrency: number
+  price_watch_concurrency: number
 }
 
 const v = ref<View>({
@@ -30,7 +35,24 @@ const v = ref<View>({
   default_wait: 5,
   add_password: true,
   add_mfa: true,
+  auto_session_check: true,
+  session_check_hours: 6,
+  session_watch_concurrency: 5,
+  price_watch_concurrency: 10,
 })
+
+const watchState = ref({
+  enabled: true,
+  interval_hours: 6,
+  running: false,
+  last_tick_at: 0,
+  checked_total: 0,
+  refreshed_ok: 0,
+  deleted_found: 0,
+  priced_ok: 0,
+  failed_total: 0,
+})
+const watchTriggering = ref(false)
 
 const key = ref('')
 const proxy = ref('')
@@ -50,9 +72,27 @@ const regionHint = computed(() => {
   return r ? regionLabel(r) : v.value.region
 })
 
+async function loadWatcher() {
+  try {
+    const r = await fetch('/api/accounts/session-watcher', { cache: 'no-store' })
+    if (r.ok) watchState.value = await r.json()
+  } catch {}
+}
+
+async function runWatcherNow() {
+  watchTriggering.value = true
+  try {
+    await fetch('/api/accounts/session-watcher/run', { method: 'POST' })
+    setTimeout(loadWatcher, 1200)
+  } finally {
+    watchTriggering.value = false
+  }
+}
+
 async function load() {
   const r = await fetch('/api/settings')
   if (r.ok) v.value = await r.json()
+  void loadWatcher()
   const rr = await fetch('/api/regions')
   if (rr.ok) {
     const j = await rr.json()
@@ -116,6 +156,10 @@ async function save() {
     default_wait: v.value.default_wait,
     add_password: v.value.add_password,
     add_mfa: v.value.add_mfa,
+    auto_session_check: v.value.auto_session_check,
+    session_check_hours: Number(v.value.session_check_hours) > 0 ? Number(v.value.session_check_hours) : 6,
+    session_watch_concurrency: Math.min(100, Math.max(1, Number(v.value.session_watch_concurrency) || 5)),
+    price_watch_concurrency: Math.min(100, Math.max(1, Number(v.value.price_watch_concurrency) || 10)),
   }
   const r = await fetch('/api/settings', { method: 'PUT', body: JSON.stringify(body) })
   if (!r.ok) {
@@ -177,13 +221,26 @@ function rememberSoon() {
     />
     <p class="hint">{{ tf('settings.keepExisting', {}) }}</p>
 
-    <label class="f">{{ tf('settings.proxy', {}) }}</label>
-    <input
+    <label class="f">
+      {{ tf('settings.proxy', {}) }}
+      <span v-if="v.proxy_count" class="tag ok" style="margin-left: 6px; font-size: 11px">
+        已配置 {{ v.proxy_count }} 个代理商轮询
+      </span>
+    </label>
+    <textarea
       v-model="proxy"
-      :placeholder="v.proxy_host || 'socks5://user-region-US-sid-abc:pass@host:3010'"
+      rows="3"
+      style="width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical"
+      :placeholder="
+        v.proxy_host
+          ? `当前已保存（留空沿用）：${v.proxy_host}\n支持每行一个代理商模板自动轮询（Cliproxy / TNBProxy 等）`
+          : '每行一个代理商模板，自动轮询分摊流量：\nhttp://user-region-JP-sid-abc12345-t-120:pass@us.arxlabs.io:3010\nsocks5://user-country-jp-session-abc12345:pass@gate.tnbproxy.com:12345'
+      "
       @change="remember"
-    />
-    <p class="hint">{{ tf('settings.proxyHint', {}) }}</p>
+    ></textarea>
+    <p class="hint">
+      支持多代理商每行一条自动轮询，留空保存则沿用已保存代理；兼容 Cliproxy（-region-/-sid-）与 TNBProxy（-loc-/-sid-）及 -country-/-session- 等格式。
+    </p>
 
     <label class="f">{{ tf('settings.region', {}) }}</label>
     <RegionSelect v-model="v.region" :regions="regions" />
@@ -252,6 +309,47 @@ function rememberSoon() {
       {{ sub2TestMsg }}
     </p>
     <p class="hint">与「授权登录」页的导出设置共用，点击下方保存按钮一并保存。</p>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between; margin-bottom: 6px">
+      <h2 style="margin: 0">定时会话巡检与自动查优惠价</h2>
+      <button class="btn-plain" type="button" :disabled="watchTriggering" @click="runWatcherNow">
+        {{ watchTriggering || watchState.running ? '巡检中…' : '立即巡检一批' }}
+      </button>
+    </div>
+    <div class="check" style="margin-top: 8px">
+      <label class="switch">
+        <input v-model="v.auto_session_check" type="checkbox" />
+        <span class="track"></span>
+        <span>开启后台自动定时检查账号会话（失效自动重登 · 命中已删除自动归类 · 刷新成功自动查优惠价）</span>
+      </label>
+    </div>
+    <div class="grid cols-3" style="margin-top: 10px">
+      <div>
+        <label class="f">单账号自动检查间隔（小时）</label>
+        <input v-model.number="v.session_check_hours" type="number" min="0.5" step="0.5" placeholder="6" />
+      </div>
+      <div>
+        <label class="f">定时会话巡检并发（1–100）</label>
+        <input v-model.number="v.session_watch_concurrency" type="number" min="1" max="100" placeholder="5" />
+      </div>
+      <div>
+        <label class="f">自动查优惠价并发（1–100）</label>
+        <input v-model.number="v.price_watch_concurrency" type="number" min="1" max="100" placeholder="10" />
+      </div>
+    </div>
+    <p class="hint">
+      每个账号独立计算上次检查/刷新时间，超过设定小时数（默认 6 小时）自动检查；若会话失效或未刷新则自动重登，遇到账号已删除自动移入「已删除」页，会话有效或刷新成功后自动查优惠价。
+    </p>
+    <div class="row" style="gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted)">
+      <span>状态：{{ watchState.running ? '巡检运行中' : watchState.enabled ? '定时待命中' : '已关闭' }}</span>
+      <span>已检：{{ watchState.checked_total }}</span>
+      <span style="color: var(--ok)">刷新成功：{{ watchState.refreshed_ok }}</span>
+      <span style="color: var(--ok)">查价更新：{{ watchState.priced_ok }}</span>
+      <span style="color: var(--danger)">识别已删除：{{ watchState.deleted_found }}</span>
+      <span>失败：{{ watchState.failed_total }}</span>
+    </div>
   </div>
 
   <div class="row">

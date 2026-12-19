@@ -8,6 +8,7 @@ import { ensureLive, loadBalance, useLive, clearLogs } from '../live'
 type Region = { code: string; zh: string; en: string }
 
 const form = ref({ count: 1, threads: 1, delay: 5, domain: 'icloud.com', auto_enqueue: true })
+const addPhone = ref(false)
 const customMails = ref(localStorage.getItem('harbor_custom_mails') || '')
 const aliasEnabled = ref(localStorage.getItem('harbor_alias_enabled') === '1')
 const customAvailStats = ref<{ orig: number; alias: number; total: number } | null>(null)
@@ -160,14 +161,40 @@ watch(
 
 const canStart = computed(() => !stat.value.running)
 
+let localLogSeq = 1000000
 function addLog(t: string, m: string) {
-  logs.value = [{ t, m }, ...logs.value].slice(0, 200)
+  logs.value = [{ _id: ++localLogSeq, t, m }, ...logs.value].slice(0, 200)
 }
 
 async function refreshStat() {
   try {
-    const r = await fetch('/api/run/stat')
-    if (r.ok) stat.value = await r.json()
+    const r = await fetch('/api/run/stat', { cache: 'no-store' })
+    if (r.ok) {
+      const j = await r.json()
+      const total = Number(j?.total || 0)
+      const done = Number(j?.done || 0)
+      const in_flight = Number(j?.in_flight || 0)
+      const remaining = typeof j?.remaining === 'number' ? j.remaining : Math.max(0, total - done - in_flight)
+      const ok = Number(j?.ok || 0)
+      const pOk = Number(j?.phone_ok || 0)
+      const pFail = Number(j?.phone_fail || 0)
+      const pDone = pOk + pFail
+      stat.value = {
+        running: !!j?.running,
+        mfa_running: !!j?.mfa_running,
+        total,
+        done,
+        in_flight,
+        remaining,
+        ok,
+        fail: Number(j?.fail || 0),
+        rate: typeof j?.rate === 'number' ? j.rate : done > 0 ? (ok * 100) / done : 0,
+        phone_ok: pOk,
+        phone_fail: pFail,
+        phone_done: pDone,
+        phone_rate: typeof j?.phone_rate === 'number' ? j.phone_rate : pDone > 0 ? (pOk * 100) / pDone : 0,
+      }
+    }
   } catch {
     /* 忽略 */
   }
@@ -184,6 +211,7 @@ async function loadRegion() {
     if (rs.ok) {
       const s = await rs.json()
       if (s.region) region.value = s.region
+      addPhone.value = !!s.add_phone
     }
   } catch {
     /* 忽略 */
@@ -214,6 +242,22 @@ async function changeRegion(code?: string) {
     await loadBalance()
   } finally {
     regionBusy.value = false
+  }
+}
+
+async function toggleAddPhone() {
+  try {
+    await fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ add_phone: addPhone.value }),
+    })
+    addLog(
+      new Date().toTimeString().slice(0, 8),
+      addPhone.value ? '已开启异步 add-phone（Q6 绑定手机号）' : '已关闭异步 add-phone',
+    )
+  } catch {
+    /* 忽略 */
   }
 }
 
@@ -275,11 +319,39 @@ onUnmounted(() => {
 
   <p v-if="err" class="hint" style="color: var(--danger)">{{ err }}</p>
 
-  <div class="stats">
-    <div class="stat"><span>{{ tf('work.balance', {}) }}</span><b style="font-size: 22px">{{ balance }}</b></div>
-    <div class="stat ok"><span>{{ tf('work.ok', {}) }}</span><b>{{ stat.ok }}</b></div>
-    <div class="stat bad"><span>{{ tf('work.fail', {}) }}</span><b>{{ stat.fail }}</b></div>
-    <div class="stat"><span>{{ tf('work.rate', {}) }}</span><b>{{ stat.rate.toFixed(1) }}%</b></div>
+  <div class="stats" style="grid-template-columns: repeat(5, minmax(0, 1fr))">
+    <div class="stat">
+      <span>{{ tf('work.balance', {}) }}</span>
+      <b style="font-size: 22px">{{ balance }}</b>
+    </div>
+    <div class="stat">
+      <span>邮箱进度（本批 {{ stat.total }}）</span>
+      <div style="margin-top: 4px; font-size: 14px; line-height: 1.5">
+        <div>正在使用 <b style="font-size: 18px; color: var(--accent)">{{ stat.in_flight }}</b> 个</div>
+        <div>剩余未用 <b style="font-size: 18px">{{ stat.remaining }}</b> 个</div>
+      </div>
+    </div>
+    <div class="stat ok">
+      <span>成功（注册 / 接码）</span>
+      <div style="margin-top: 4px; font-size: 14px; line-height: 1.5">
+        <div>注册成功 <b style="font-size: 18px">{{ stat.ok }}</b> 个</div>
+        <div>接码成功 <b style="font-size: 18px">{{ stat.phone_ok }}</b> 个</div>
+      </div>
+    </div>
+    <div class="stat bad">
+      <span>失败（注册 / 接码）</span>
+      <div style="margin-top: 4px; font-size: 14px; line-height: 1.5">
+        <div>注册失败 <b style="font-size: 18px">{{ stat.fail }}</b> 个</div>
+        <div>接码失败 <b style="font-size: 18px">{{ stat.phone_fail }}</b> 个</div>
+      </div>
+    </div>
+    <div class="stat">
+      <span>成功率（按账号）</span>
+      <div style="margin-top: 4px; font-size: 14px; line-height: 1.5">
+        <div>注册 <b style="font-size: 18px">{{ (Number(stat.rate) || 0).toFixed(1) }}%</b></div>
+        <div>接码 <b style="font-size: 18px">{{ (Number(stat.phone_rate) || 0).toFixed(1) }}%</b></div>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -291,7 +363,7 @@ onUnmounted(() => {
       </div>
       <div>
         <label class="f">{{ tf('work.threads', {}) }}</label>
-        <input v-model.number="form.threads" type="number" min="1" max="100" />
+        <input v-model.number="form.threads" type="number" min="1" max="300" />
       </div>
       <div>
         <label class="f">{{ tf('work.delay', {}) }}</label>
@@ -335,6 +407,9 @@ onUnmounted(() => {
             <template v-else>
               可用 {{ customAvailStats ? customAvailStats.total : parsedCustomCount }} 条
             </template>
+          </span>
+          <span v-if="stat.running || stat.in_flight > 0" class="tag ok" style="margin-left: 6px">
+            正在使用 {{ stat.in_flight }} · 剩余未用 {{ stat.remaining }}
           </span>
           <span v-if="customCleanInfo" class="muted" style="margin-left: 8px; font-size: 12px">
             {{ customCleanInfo }}
@@ -385,41 +460,50 @@ onUnmounted(() => {
         <span>{{ tf('work.autoEnqueue', {}) }}</span>
       </label>
     </div>
+    <div class="check" style="margin-top: 8px">
+      <label class="switch">
+        <input v-model="addPhone" type="checkbox" :disabled="stat.running" @change="toggleAddPhone" />
+        <span class="track"></span>
+        <span>启用异步 add-phone（Q5 绑完双因子后自动进入 Q6 取号绑手机，失败自动退费换号重试）</span>
+      </label>
+    </div>
     <p class="hint">{{ tf('work.hint', {}) }}</p>
   </div>
 
-  <div class="split">
-    <div class="card">
+  <div class="split" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+    <div class="card" style="min-width: 0; overflow: hidden">
       <h2>
         {{ tf('work.logs', {}) }}
         <span class="muted" style="font-weight: 400; margin-left: 8px">{{ tf('work.newestFirst', {}) }}</span>
       </h2>
       <div class="log" style="height: 300px">
-        <div v-for="l in logs" :key="l.t + l.m + logs.length" v-memo="[l.t, l.m]" class="l">
+        <div v-for="l in logs" :key="l._id" v-memo="[l.t, l.m]" class="l">
           <span class="t">{{ l.t }}</span><span class="m">{{ l.m }}</span>
         </div>
         <p v-if="!logs.length" class="empty">{{ tf('work.logEmpty', {}) }}</p>
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" style="min-width: 0; overflow: hidden">
       <h2>{{ tf('work.items', {}) }}</h2>
-      <div class="items-scroll">
-        <table>
+      <div class="items-scroll" style="overflow-x: hidden; overflow-y: auto">
+        <table class="work-items-table">
           <thead>
             <tr>
-              <th>{{ tf('work.col.email', {}) }}</th>
-              <th>{{ tf('work.col.ip', {}) }}</th>
-              <th>{{ tf('work.col.stage', {}) }}</th>
-              <th>{{ tf('work.col.state', {}) }}</th>
+              <th style="width: 36%">{{ tf('work.col.email', {}) }}</th>
+              <th style="width: 23%">{{ tf('work.col.ip', {}) }}</th>
+              <th style="width: 27%">{{ tf('work.col.stage', {}) }}</th>
+              <th style="width: 14%; text-align: right">{{ tf('work.col.state', {}) }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="it in items" :key="it.email || it.stage" v-memo="[it.stage, it.state, it.note, it.ip]">
-              <td class="mono">{{ it.email || '—' }}</td>
-              <td class="mono">{{ it.ip || '—' }}</td>
-              <td class="muted">{{ it.stage }}<span v-if="it.note"> · {{ it.note }}</span></td>
-              <td>
+            <tr v-for="(it, idx) in items" :key="it.email || ('row-' + idx)" v-memo="[it.stage, it.state, it.note, it.ip]">
+              <td class="mono cell-clip" :title="it.email || ''">{{ it.email || '—' }}</td>
+              <td class="mono cell-clip" :title="it.ip || ''">{{ it.ip || '—' }}</td>
+              <td class="muted cell-clip" :title="it.note ? `${it.stage} · ${it.note}` : it.stage">
+                {{ it.stage }}<span v-if="it.note"> · {{ it.note }}</span>
+              </td>
+              <td style="text-align: right; white-space: nowrap">
                 <span class="tag" :class="{ ok: it.state === 'ok', bad: it.state === 'fail', run: it.state === 'running' }">
                   {{ it.state === 'ok' ? tf('work.state.ok', {}) : it.state === 'fail' ? tf('work.state.fail', {}) : tf('work.state.running', {}) }}
                 </span>
@@ -432,3 +516,16 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.work-items-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.work-items-table .cell-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>
