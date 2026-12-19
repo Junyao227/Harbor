@@ -15,7 +15,7 @@ async function loadAuthMe() {
   try {
     const r = await fetch('/auth/me', { cache: 'no-store' })
     if (r.status === 401) {
-      window.location.href = '/auth/login'
+      window.location.href = '/'
       return
     }
     if (r.ok) {
@@ -123,7 +123,7 @@ async function refresh() {
   try {
     const r = await fetch('/api/accounts/stats')
     if (r.status === 401) {
-      window.location.href = '/auth/login'
+      window.location.href = '/'
       return
     }
     if (r.ok) counts.value = await r.json()

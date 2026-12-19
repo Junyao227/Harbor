@@ -279,7 +279,7 @@ func (a *AuthGate) checkOrBindOwner(ctx context.Context, username string) (owner
 	return low, true, nil
 }
 
-// Middleware 拦截未登录请求：浏览器页面 302 跳至 Linux.do OAuth，API 返回 401。
+// Middleware 拦截未登录请求：浏览器页面展示登录首页（点击按钮再跳转 Linux.do OAuth），API 返回 401。
 func (a *AuthGate) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -288,7 +288,10 @@ func (a *AuthGate) Middleware(next http.Handler) http.Handler {
 			p == "/auth/callback" ||
 			p == "/auth/logout" ||
 			p == "/auth/verify" ||
-			p == "/auth/me" {
+			p == "/auth/me" ||
+			p == "/logo-160.png" ||
+			p == "/logo-80.png" ||
+			p == "/favicon.ico" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -299,19 +302,19 @@ func (a *AuthGate) Middleware(next http.Handler) http.Handler {
 		if strings.HasPrefix(p, "/api/") {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error":     "unauthorized",
-				"login_url": "/auth/login",
+				"login_url": "/",
 			})
 			return
 		}
-		target := "/auth/login"
+		loginHref := "/auth/login"
 		if p != "" && p != "/" && strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") {
 			nextPath := p
 			if r.URL.RawQuery != "" {
 				nextPath += "?" + r.URL.RawQuery
 			}
-			target = "/auth/login?next=" + url.QueryEscape(nextPath)
+			loginHref = "/auth/login?next=" + url.QueryEscape(nextPath)
 		}
-		http.Redirect(w, r, target, http.StatusFound)
+		writeAuthLoginPageHTML(w, loginHref, a.MinTrustLevel)
 	})
 }
 
@@ -426,10 +429,10 @@ func (a *AuthGate) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 	})
 	if r.Method == http.MethodPost {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "login_url": "/auth/login"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "login_url": "/"})
 		return
 	}
-	http.Redirect(w, r, "/auth/login", http.StatusFound)
+	http.Redirect(w, r, "/", http.StatusFound)
 }
 
 // HandleMe 返回当前登录用户信息，供前端展示用户名与退出按钮。
@@ -467,6 +470,122 @@ func (a *AuthGate) HandleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Harbor-User", c.Username)
 	w.WriteHeader(http.StatusOK)
+}
+
+func writeAuthLoginPageHTML(w http.ResponseWriter, loginHref string, minTL int) {
+	if minTL < 1 {
+		minTL = 1
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>登录 - 恶小梦 · Harbor</title>
+<link rel="icon" href="/favicon.ico" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(circle at 20%% 15%%, rgba(236, 72, 153, 0.14), transparent 45%%),
+                radial-gradient(circle at 80%% 85%%, rgba(139, 92, 246, 0.16), transparent 45%%),
+                #0d0f14;
+    color: #f1f5f9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .card {
+    width: 100%%;
+    max-width: 420px;
+    background: rgba(24, 27, 36, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 18px;
+    padding: 36px 30px 30px;
+    text-align: center;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(12px);
+  }
+  .logo {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+    object-fit: cover;
+    margin: 0 auto 16px;
+    display: block;
+    box-shadow: 0 8px 24px rgba(236, 72, 153, 0.28);
+  }
+  h1 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+  }
+  .sub {
+    margin: 0 0 26px;
+    font-size: 13px;
+    color: #94a3b8;
+  }
+  .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%%;
+    padding: 13px 18px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #ec4899, #8b5cf6);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: transform .15s ease, filter .15s ease, box-shadow .15s ease;
+    box-shadow: 0 8px 22px rgba(236, 72, 153, 0.32);
+  }
+  .btn:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+  }
+  .btn:active {
+    transform: translateY(0);
+  }
+  .hint {
+    margin: 20px 0 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #94a3b8;
+  }
+  .badge {
+    display: inline-block;
+    margin-top: 10px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <img class="logo" src="/logo-160.png" alt="恶小梦" />
+    <h1>恶小梦 · Harbor</h1>
+    <p class="sub">暴龙兽商户开户平台 · 仅支持 LINUX DO OAuth 授权登录</p>
+    <a class="btn" href="%s">
+      <span>使用 LINUX DO 授权登录</span>
+    </a>
+    <p class="hint">点击按钮后将跳转至 LINUX DO Connect 完成身份验证</p>
+    <span class="badge">准入要求：LINUX DO %d 级及以上（含青春版 %d 级）</span>
+  </div>
+</body>
+</html>`, html.EscapeString(loginHref), minTL, minTL)
 }
 
 func writeAuthErrorHTML(w http.ResponseWriter, status int, title, detail string) {

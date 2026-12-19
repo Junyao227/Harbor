@@ -56,11 +56,11 @@ func TestAuthGateFullFlowAndOwnerBind(t *testing.T) {
 		t.Fatalf("health expected 200, got %d", rec.Code)
 	}
 
-	// 2. Unauthenticated browser request redirects to /auth/login
+	// 2. Unauthenticated browser request shows login landing page with /auth/login link
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://harbor.example.com/accounts", nil))
-	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/auth/login") {
-		t.Fatalf("expected 302 to /auth/login, got %d %q", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/auth/login?next=%2Faccounts") {
+		t.Fatalf("expected 200 login page containing /auth/login link, got %d", rec.Code)
 	}
 
 	// 3. Unauthenticated API returns 401 JSON
