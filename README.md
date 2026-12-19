@@ -4,6 +4,8 @@
 
 **OpenAI / ChatGPT 批量开户、协议重登、OAuth 授权与 sub2api / CPA 导出工作台**
 
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![Vue 3](https://img.shields.io/badge/Vue-3%20%2B%20Vite-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white)](https://vuejs.org/)
 [![Python](https://img.shields.io/badge/Sidecar-Python%203%20%2B%20curl__cffi-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/lexiforest/curl_cffi)
@@ -29,7 +31,10 @@ Go 单二进制主服务 + Vue 3 前端 + Python 纯协议 OAuth/重登边车服
 
 ## ✨ 核心特性
 
-- **批量开户与异步 2FA 队列**：支持自定义数量、并发槽位、间隔、邮箱域名与出口地区，开户成功后自动投递异步任务绑定 TOTP 双因子。
+- **批量开户与异步 2FA 队列**：支持自定义数量、并发槽位、间隔、邮箱域名、自定义邮箱导入与出口地区，支持 **11 国随机轮换（`MULTI`）**，开户成功后自动投递异步任务绑定 TOTP 双因子（内置失败重认证重试）。
+- **接码与优惠国家统计**：独立拆分 **接码国家计数** 与 **优惠国家计数（`/promo-stats`）** 页面，支持按优惠率、0 元试用率、Plus 免费率等全列排序及 11 国轮换筛选。
+- **低流量消耗与智能退避**：自定义邮箱直连取码、自动查价 24h 窗口 + 20 分钟失败退避、代理探活最多 2 轮且遇 `403 / 407` 立即熔断。
+- **优惠页 AT 更新与状态过滤**：支持一键 **更新AT并刷新优惠** / **刷新优惠**，并自动排除非 `free` 套餐账号。
 - **纯 HTTP 协议 OAuth 授权登录（无浏览器依赖）**：基于 `curl_cffi` (`chrome136` TLS 指纹) 直接完成 `auth.openai.com` 授权、Sentinel 校验、2FA 挑战、Workspace 选择与 `/oauth/token` 换取，轻量、稳定、支持 **1 / 3 / 5 / 10 / 20 线程**高并发。
 - **严格一号一 IP**：自动读取 Harbor 设置中的代理配置，动态轮换 `-sid-XXXXXXXX`（与 `-session-` / `-region-XX`），每个账号从登录到换取 Token 全程独立出口 IP。
 - **过期 / 封禁工作区三层防护**：自动过滤异常状态工作区、支持 `workspace/select` 失败时会话内即时切换、识别过期 Team（`plan=free`）并自动排除重试下一个有效工作区。
