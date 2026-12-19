@@ -503,7 +503,10 @@ def _normalize_proxy_url(raw):
     return f"{scheme}://{body}"
 
 
-def get_proxy_config():
+MULTI_REGIONS = ["US", "MX", "JP", "VN", "IN", "AU", "DE", "FR", "NL", "BR", "PH"]
+
+
+def get_proxy_config(preferred_region=""):
     c = db()
     try:
         row = c.execute("SELECT proxy, region FROM settings WHERE id=1").fetchone()
@@ -514,14 +517,20 @@ def get_proxy_config():
     tmpl = _normalize_proxy_url(row["proxy"])
     if not tmpl:
         return None
-    region = (row["region"] or "US").strip().upper() or "US"
+    pref = (preferred_region or "").strip().upper()
+    if pref and pref != "MULTI" and re.fullmatch(r"[A-Z]{2}", pref):
+        region = pref
+    else:
+        region = (row["region"] or "US").strip().upper() or "US"
+    if region == "MULTI":
+        region = random.choice(MULTI_REGIONS)
     sid = "".join(random.choices(string.ascii_letters + string.digits, k=8))
     resolved = tmpl.replace("{sid}", sid).replace("{region}", region)
     # Harbor settings.proxy stores concrete values like -region-JP-sid-U8DgiHdd-t-60;
-    # rotate -sid-XXXX and sync -region-XX so every account gets a unique exit IP.
+    # rotate -sid-XXXX and sync -region-XX (also mapping MULTI) so every account gets a unique exit IP.
     resolved = re.sub(r"(-sid-)([A-Za-z0-9]+)", r"\g<1>" + sid, resolved, count=1)
     resolved = re.sub(r"(-session-)([A-Za-z0-9]+)", r"\g<1>" + sid, resolved, count=1)
-    resolved = re.sub(r"(-region-)([A-Za-z]{2})\b", r"\g<1>" + region, resolved, count=1)
+    resolved = re.sub(r"(-region-)([A-Za-z]+)(?=-|:|@|/|$)", r"\g<1>" + region, resolved, count=1)
     u = urllib.parse.urlparse(resolved)
     if not u.hostname:
         return None
@@ -1711,7 +1720,7 @@ def run_relogin_session(account_id):
     c = db()
     try:
         acc = c.execute(
-            "SELECT id, email, password, totp_secret FROM accounts WHERE id=?",
+            "SELECT id, email, password, totp_secret, price_country FROM accounts WHERE id=?",
             (int(account_id),),
         ).fetchone()
     finally:
@@ -1721,7 +1730,7 @@ def run_relogin_session(account_id):
     acc = dict(acc)
     email = acc["email"]
 
-    prx = get_proxy_config()
+    prx = get_proxy_config(preferred_region=acc.get("price_country") or "")
     proxy_url = prx["socks_url"] if prx else ""
     prx_tag = f"region={prx['region']} sid={prx['sid']}" if prx else "direct"
 
@@ -1892,8 +1901,8 @@ def run_relogin_session(account_id):
         c = db()
         try:
             c.execute(
-                "UPDATE accounts SET session_json=?, session_at=?, proxy=?, updated_at=?, error='' WHERE id=?",
-                (json.dumps(sj, ensure_ascii=False), now_ts, proxy_url or "", now_ts, int(account_id)),
+                "UPDATE accounts SET token=?, session_json=?, session_at=?, proxy=?, updated_at=?, error='' WHERE id=?",
+                (str(sj.get("accessToken") or ""), json.dumps(sj, ensure_ascii=False), now_ts, proxy_url or "", now_ts, int(account_id)),
             )
             c.commit()
         finally:
@@ -1922,7 +1931,7 @@ def run_auto_login(account_id, target="sub2api", session_id=""):
     c = db()
     try:
         acc = c.execute(
-            "SELECT id, email, password, totp_secret FROM accounts WHERE id=?",
+            "SELECT id, email, password, totp_secret, price_country FROM accounts WHERE id=?",
             (int(account_id),),
         ).fetchone()
     finally:
@@ -1931,7 +1940,7 @@ def run_auto_login(account_id, target="sub2api", session_id=""):
         return {"ok": False, "error": f"账号 #{account_id} 不存在"}
     acc = dict(acc)
 
-    prx = get_proxy_config()
+    prx = get_proxy_config(preferred_region=acc.get("price_country") or "")
     proxy_url = prx["socks_url"] if prx else ""
     prx_tag = f" [proxy region={prx['region']} sid={prx['sid']}]" if prx else " [direct]"
 

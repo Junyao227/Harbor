@@ -8,6 +8,18 @@
 - 一步到位：Q1 通过后直接换新登录态，省掉一次 401 往返
 - 明细虚拟滚动，支撑大批量
 
+## [1.3.1] - 2026-12-19
+
+### 修复
+- **同步 `sidecar/oauth_api.py` 线上 3 处热修**：
+  - 支持 `MULTI` 11 国随机轮换映射（`US / MX / JP / VN / IN / AU / DE / FR / NL / BR / PH`），正则同时兼容替换 `-region-MULTI-`。
+  - 重登（`run_relogin_session`）与自动 OAuth 登录（`run_auto_login`）优先沿用账号的 `price_country` 作为出口地区。
+  - Web 重登成功后同步将新 `accessToken` 写入 `accounts.token`。
+
+### 优化
+- **Release 自动读取更新说明**：推送 `v*` 标签时由 GitHub Actions 自动从 `CHANGELOG.md` 提取对应版本段落作为 Release 正文。
+- **多国语言 README**：同步提供简体中文 / English / 日本語 / 한국어 四语版本与两张赞助横幅。
+
 ## [1.3.0] - 2026-12-19
 
 ### 新增
