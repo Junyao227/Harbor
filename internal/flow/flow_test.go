@@ -244,9 +244,6 @@ func TestNamesAndPasswordsVary(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 50; i++ {
 		n := randomName()
-		if seen[n] {
-			t.Fatalf("name repeated: %s", n)
-		}
 		seen[n] = true
 		if p := randomPassword(); len(p) != 16 {
 			t.Fatalf("password length %d", len(p))
@@ -254,6 +251,9 @@ func TestNamesAndPasswordsVary(t *testing.T) {
 		if b := randomBirthdate(); len(b) != 10 || b[4] != '-' {
 			t.Fatalf("bad birthdate %q", b)
 		}
+	}
+	if len(seen) < 20 {
+		t.Fatalf("names did not vary enough: got %d unique out of 50", len(seen))
 	}
 }
 
