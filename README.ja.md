@@ -42,6 +42,25 @@ Go 単一バイナリサーバー + Vue 3 フロントエンド + Python 純粋�
 
 ---
 
+## 📸 WebUI スクリーンショット
+
+> 以下の画像はすべて匿名化されたデモデータを使用しています。
+
+| LINUX DO OAuth ログイン画面 | ワークベンチ（11 か国ローテーション） |
+| :---: | :---: |
+| ![Login](docs/assets/screenshots/login.png) | ![Workbench](docs/assets/screenshots/workbench.png) |
+
+| アカウント管理（2FA・プロモ・再ログイン） | プロモーション国別集計 |
+| :---: | :---: |
+| ![Accounts](docs/assets/screenshots/accounts.png) | ![Promo Country Stats](docs/assets/screenshots/promo-stats.png) |
+
+<p align="center">
+  <b>OAuth 認証ログイン & sub2api / CPA エクスポート</b><br />
+  <img src="docs/assets/screenshots/oauth.png" alt="OAuth Export" width="88%" />
+</p>
+
+---
+
 ## 🚀 クイックスタート
 
 ```bash

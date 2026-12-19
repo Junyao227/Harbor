@@ -42,6 +42,25 @@ Single-binary Go backend + Vue 3 frontend + Python pure-protocol OAuth & re-logi
 
 ---
 
+## 📸 WebUI Screenshots
+
+> All screenshots below use sanitized demo data.
+
+| LINUX DO OAuth Login | Workbench (11-Country Rotation & Concurrency) |
+| :---: | :---: |
+| ![Login](docs/assets/screenshots/login.png) | ![Workbench](docs/assets/screenshots/workbench.png) |
+
+| Accounts (2FA / Promos / Protocol Re-login) | Promo Country Analytics |
+| :---: | :---: |
+| ![Accounts](docs/assets/screenshots/accounts.png) | ![Promo Country Stats](docs/assets/screenshots/promo-stats.png) |
+
+<p align="center">
+  <b>OAuth Authorization & sub2api / CPA Export</b><br />
+  <img src="docs/assets/screenshots/oauth.png" alt="OAuth Export" width="88%" />
+</p>
+
+---
+
 ## 🏗 Project Architecture
 
 ```text

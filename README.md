@@ -46,6 +46,25 @@ Go 单二进制主服务 + Vue 3 前端 + Python 纯协议 OAuth/重登边车服
 
 ---
 
+## 📸 界面预览（WebUI）
+
+> 以下截图均使用脱敏演示数据生成。
+
+| LINUX DO 统一授权登录页 | 工作台（11 国轮换 & 并发调度） |
+| :---: | :---: |
+| ![登录首页](docs/assets/screenshots/login.png) | ![工作台](docs/assets/screenshots/workbench.png) |
+
+| 账号管理（2FA / 优惠分类 / 协议重登） | 优惠国家计数（0 元试用率 & 优惠率排序） |
+| :---: | :---: |
+| ![账号管理](docs/assets/screenshots/accounts.png) | ![优惠国家计数](docs/assets/screenshots/promo-stats.png) |
+
+<p align="center">
+  <b>OAuth 授权登录与 sub2api / CPA 导出</b><br />
+  <img src="docs/assets/screenshots/oauth.png" alt="OAuth 授权登录与导出" width="88%" />
+</p>
+
+---
+
 ## 🏗 项目架构
 
 ```text
