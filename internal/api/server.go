@@ -46,6 +46,7 @@ type Server struct {
 	// Price 是带缓存的查价器，首次使用时创建
 	Price *pricing.Client
 	MFA   *mfa.Engine
+	Auth  *AuthGate
 
 	watchMu      sync.Mutex
 	watchRunning bool
@@ -61,6 +62,19 @@ func New(s *Server) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
+	if s.Auth != nil {
+		r.Use(s.Auth.Middleware)
+		r.Get("/auth/login", s.Auth.HandleLogin)
+		r.Get("/auth/callback", s.Auth.HandleCallback)
+		r.Get("/auth/logout", s.Auth.HandleLogout)
+		r.Post("/auth/logout", s.Auth.HandleLogout)
+		r.Get("/auth/me", s.Auth.HandleMe)
+		r.Get("/auth/verify", s.Auth.HandleVerify)
+	} else {
+		r.Get("/auth/me", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "authenticated": true})
+		})
+	}
 
 	r.Get("/api/health", s.handleHealth)
 	r.Get("/api/version", s.handleVersion)

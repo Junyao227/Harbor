@@ -80,8 +80,17 @@ func main() {
 		return eng.Start(ctx, ids, proxy)
 	}
 	rn.OnFinish = eng.NotifyMainFinished
+	authGate, err := api.NewAuthGateFromEnv(st)
+	if err != nil {
+		log.Error("初始化 OAuth 门禁失败", "err", err)
+		os.Exit(1)
+	}
+	if authGate != nil {
+		log.Info("Linux.do OAuth 登录门禁已启用", "broker", authGate.BrokerURL, "min_tl", authGate.MinTrustLevel)
+	}
 	srv := &api.Server{Store: st, Cfg: cfg, Log: log, WebDir: *webDir, Hub: hub, Runner: rn, MFA: eng,
 		Price:   pricing.New(""),
+		Auth:    authGate,
 		Version: Version, Commit: Commit, BuildTime: BuildTime}
 	eng.OnMFABound = srv.RefreshSessionAfterMFA
 	if *webDir == "" {

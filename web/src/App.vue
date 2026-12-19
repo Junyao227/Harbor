@@ -5,6 +5,33 @@ import { lang, tf, toggleLang } from './i18n'
 
 const counts = ref({ mfa: 0, plain: 0, no_phone: 0, normal: 0 })
 const ready = ref(false)
+const authUser = ref<{ enabled: boolean; username: string; trust_level: number }>({
+  enabled: false,
+  username: '',
+  trust_level: 0,
+})
+
+async function loadAuthMe() {
+  try {
+    const r = await fetch('/auth/me', { cache: 'no-store' })
+    if (r.status === 401) {
+      window.location.href = '/auth/login'
+      return
+    }
+    if (r.ok) {
+      const j = await r.json().catch(() => null)
+      if (j && j.enabled && j.authenticated) {
+        authUser.value = { enabled: true, username: j.username || '', trust_level: j.trust_level || 0 }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function logout() {
+  window.location.href = '/auth/logout'
+}
 
 const verInfo = ref({
   current_version: '暴龙兽v1.3.0',
@@ -95,6 +122,10 @@ async function applyUpdate() {
 async function refresh() {
   try {
     const r = await fetch('/api/accounts/stats')
+    if (r.status === 401) {
+      window.location.href = '/auth/login'
+      return
+    }
     if (r.ok) counts.value = await r.json()
   } catch {
     /* 后端没起也不用报错 */
@@ -105,6 +136,7 @@ async function refresh() {
 }
 
 onMounted(() => {
+  loadAuthMe()
   refresh()
   statsTimer = window.setInterval(refresh, 5000)
   checkUpdate(false)
@@ -183,6 +215,10 @@ onUnmounted(() => {
         <div class="nav-group">{{ tf('nav.group.config', {}) }}</div>
         <RouterLink to="/settings" active-class="active">{{ tf('nav.settings', {}) }}</RouterLink>
       </nav>
+      <div v-if="authUser.enabled && authUser.username" class="side-foot" style="padding-bottom: 4px">
+        <span :title="`Linux.do 信任等级 ${authUser.trust_level}`">@{{ authUser.username }}</span>
+        <button class="lang-btn" type="button" @click="logout">退出</button>
+      </div>
       <div class="side-foot">
         <button class="lang-btn" :title="tf('lang.title', {})" @click="toggleLang">
           {{ lang === 'zh' ? 'EN' : '中文' }}
