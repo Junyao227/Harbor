@@ -75,7 +75,42 @@ jobs:
       - name: 构建
         run: VERSION="${GITHUB_REF_NAME}" bash deploy/build.sh
 
-      - name: 发布
+      - name: 提取更新说明
+        id: changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          tag = os.environ["TAG"]
+          ver = tag.lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          if m and m.group(1).strip():
+              body = f"## Harbor {tag}\n\n{m.group(1).strip()}\n"
+              pathlib.Path("/tmp/release_notes.md").write_text(body, encoding="utf-8")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("has_notes=true\n")
+              print(f"已从 CHANGELOG.md 提取 {ver} 更新说明")
+          else:
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("has_notes=false\n")
+              print(f"CHANGELOG.md 未找到 {ver}，将回退到自动生成说明")
+          PY
+
+      - name: 发布（含 CHANGELOG）
+        if: steps.changelog.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/harbor
+            dist/harbor.service
+            sidecar/oauth_api.py
+          body_path: /tmp/release_notes.md
+          generate_release_notes: true
+
+      - name: 发布（自动生成说明）
+        if: steps.changelog.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
