@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -52,11 +53,11 @@ func TestExtractCodeFromMessage(t *testing.T) {
 }
 
 func TestCustomSourceAcquireAndWaitCode(t *testing.T) {
-	var stage int
+	var stage atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var msgs []customMessage
-		if stage == 0 {
+		if stage.Load() == 0 {
 			msgs = []customMessage{{ID: "old-1", Subject: "Old code 111111"}}
 		} else {
 			msgs = []customMessage{{ID: "new-2", Subject: "Your ChatGPT code is 987654"}}
@@ -79,7 +80,7 @@ func TestCustomSourceAcquireAndWaitCode(t *testing.T) {
 
 	go func() {
 		time.Sleep(200 * time.Millisecond)
-		stage = 1
+		stage.Store(1)
 	}()
 
 	code := cs.WaitCode(context.Background(), order, 6*time.Second)
@@ -173,10 +174,10 @@ func TestParseCustomMessagesGenericFormats(t *testing.T) {
 }
 
 func TestCustomSourceIgnoresInitialSameCodeEvenIfIDChanges(t *testing.T) {
-	var stage int
+	var stage atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch stage {
+		switch stage.Load() {
 		case 0:
 			// 开始前已有旧验证码 111111
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"id": "req-0", "code": "111111"}})
@@ -195,10 +196,10 @@ func TestCustomSourceIgnoresInitialSameCodeEvenIfIDChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
-	stage = 1
+	stage.Store(1)
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
-		stage = 2
+		stage.Store(2)
 	}()
 
 	code := cs.WaitCode(context.Background(), order, 8*time.Second)
