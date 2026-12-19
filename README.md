@@ -17,6 +17,10 @@ Go 单二进制主服务 + Vue 3 前端 + Python 纯协议 OAuth/重登边车服
   <img src="docs/assets/sponsor-banner.jpg" alt="恶小梦 API · OpenAI 接口中转 · 按量计费 · 自助接入" width="100%" />
 </a>
 
+<br />
+
+<img src="docs/assets/sponsor-banner-faka.jpg" alt="恶小梦 发卡 · ChatGPT · Antigravity · Claude · 24H 秒发 · 官方直连 · 0.28元起" width="100%" />
+
 </div>
 
 ---
