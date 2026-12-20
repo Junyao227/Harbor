@@ -44,6 +44,8 @@ func accountOrderBy(sortBy, sortDir string) string {
 			ELSE 0 END) %s, price_plus %s, id DESC`, dir, dir)
 	case "state":
 		return fmt.Sprintf(`deleted %s, mfa_state %s, id DESC`, dir, dir)
+	case "created", "created_at":
+		return fmt.Sprintf(`created_at %s, id %s`, dir, dir)
 	default:
 		return "id DESC"
 	}

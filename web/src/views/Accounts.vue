@@ -32,7 +32,7 @@ type Acc = {
 
 const kind = ref<'normal' | 'no_mfa' | 'no_phone' | 'no_both' | 'promo' | 'deleted'>('normal')
 const promoFilter = ref('')
-const sortBy = ref<'' | 'plan' | 'region' | 'promo' | 'state'>('')
+const sortBy = ref<'' | 'plan' | 'region' | 'promo' | 'state' | 'created'>('')
 const sortDir = ref<'desc' | 'asc'>('desc')
 const tabStats = ref({ normal: 0, no_mfa: 0, no_phone: 0, no_both: 0, promo: 0, deleted: 0 })
 const promoCounts = ref<Record<string, number>>({
@@ -736,7 +736,19 @@ async function pushToAsync() {
   }, 900)
 }
 
-function toggleSort(col: 'plan' | 'region' | 'promo' | 'state') {
+function formatCreatedAt(ts: number): string {
+  if (!ts) return '—'
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function formatCreatedAtFull(ts: number): string {
+  if (!ts) return ''
+  return new Date(ts * 1000).toLocaleString()
+}
+
+function toggleSort(col: 'plan' | 'region' | 'promo' | 'state' | 'created') {
   if (sortBy.value !== col) {
     sortBy.value = col
     sortDir.value = 'desc'
@@ -749,7 +761,7 @@ function toggleSort(col: 'plan' | 'region' | 'promo' | 'state') {
   page.value = 1
 }
 
-function sortArrow(col: 'plan' | 'region' | 'promo' | 'state') {
+function sortArrow(col: 'plan' | 'region' | 'promo' | 'state' | 'created') {
   if (sortBy.value !== col) return '↕'
   return sortDir.value === 'desc' ? '↓' : '↑'
 }
@@ -987,6 +999,9 @@ onUnmounted(() => {
             <th style="cursor: pointer; user-select: none" title="点击按状态排序" @click="toggleSort('state')">
               {{ t('acc.col.state') }} <span class="muted">{{ sortArrow('state') }}</span>
             </th>
+            <th style="cursor: pointer; user-select: none; white-space: nowrap" title="点击按注册时间排序" @click="toggleSort('created')">
+              注册时间 <span class="muted">{{ sortArrow('created') }}</span>
+            </th>
             <th class="col-actions">{{ t('acc.col.actions') }}</th>
           </tr>
         </thead>
@@ -1120,6 +1135,9 @@ onUnmounted(() => {
                 }}
               </span>
             </td>
+            <td class="mono muted" style="white-space: nowrap; font-size: 12px" :title="formatCreatedAtFull(r.created_at)">
+              {{ formatCreatedAt(r.created_at) }}
+            </td>
             <td class="col-actions">
               <button
                 v-if="(kind === 'no_mfa' || kind === 'no_both') && !r.secret && !r.deleted"
@@ -1141,7 +1159,7 @@ onUnmounted(() => {
               </button>
             </td>
           </tr>
-          <tr v-if="!rows.length"><td colspan="12" class="empty">{{ t('acc.emptyPage') }}</td></tr>
+          <tr v-if="!rows.length"><td colspan="13" class="empty">{{ t('acc.emptyPage') }}</td></tr>
         </tbody>
       </table>
     </div>
