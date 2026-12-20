@@ -514,9 +514,14 @@ def get_proxy_config(preferred_region=""):
         c.close()
     if not row or not row["proxy"]:
         return None
-    tmpl = _normalize_proxy_url(row["proxy"])
-    if not tmpl:
+    lines = [
+        ln.strip()
+        for ln in str(row["proxy"]).replace("\r\n", "\n").split("\n")
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not lines:
         return None
+    random.shuffle(lines)
     pref = (preferred_region or "").strip().upper()
     if pref and pref != "MULTI" and re.fullmatch(r"[A-Z]{2}", pref):
         region = pref
@@ -524,30 +529,37 @@ def get_proxy_config(preferred_region=""):
         region = (row["region"] or "US").strip().upper() or "US"
     if region == "MULTI":
         region = random.choice(MULTI_REGIONS)
-    sid = "".join(random.choices(string.ascii_letters + string.digits, k=8))
-    resolved = tmpl.replace("{sid}", sid).replace("{region}", region)
-    # Harbor settings.proxy stores concrete values like -region-JP-sid-U8DgiHdd-t-60;
-    # rotate -sid-XXXX and sync -region-XX (also mapping MULTI) so every account gets a unique exit IP.
-    resolved = re.sub(r"(-sid-)([A-Za-z0-9]+)", r"\g<1>" + sid, resolved, count=1)
-    resolved = re.sub(r"(-session-)([A-Za-z0-9]+)", r"\g<1>" + sid, resolved, count=1)
-    resolved = re.sub(r"(-region-)([A-Za-z]+)(?=-|:|@|/|$)", r"\g<1>" + region, resolved, count=1)
-    u = urllib.parse.urlparse(resolved)
-    if not u.hostname:
-        return None
-    try:
-        port = u.port
-    except ValueError:
-        return None
-    http_server = f"http://{u.hostname}:{port}" if port else f"http://{u.hostname}"
-    return {
-        "sid": sid,
-        "region": region,
-        "socks_url": resolved,
-        "http_url": f"http://{u.username}:{u.password}@{u.hostname}:{port}" if u.username else http_server,
-        "http_server": http_server,
-        "username": urllib.parse.unquote(u.username or ""),
-        "password": urllib.parse.unquote(u.password or ""),
-    }
+
+    for raw_line in lines:
+        tmpl = _normalize_proxy_url(raw_line)
+        if not tmpl:
+            continue
+        sid = "".join(random.choices(string.ascii_letters + string.digits, k=8))
+        resolved = tmpl.replace("{sid}", sid).replace("{region}", region)
+        # Harbor settings.proxy stores concrete values like -region-JP-sid-U8DgiHdd-t-60;
+        # rotate -sid-XXXX and sync -region-XX (also mapping MULTI) so every account gets a unique exit IP.
+        resolved = re.sub(r"(-sid-)([A-Za-z0-9]+)", r"\g<1>" + sid, resolved, count=1)
+        resolved = re.sub(r"(-session-)([A-Za-z0-9]+)", r"\g<1>" + sid, resolved, count=1)
+        resolved = re.sub(r"(-region-)([A-Za-z]+)(?=-|:|@|/|$)", r"\g<1>" + region, resolved, count=1)
+        resolved = re.sub(r"(-country-)([A-Za-z]+)(?=-|:|@|/|$)", r"\g<1>" + region, resolved, count=1)
+        u = urllib.parse.urlparse(resolved)
+        if not u.hostname:
+            continue
+        try:
+            port = u.port
+        except ValueError:
+            continue
+        http_server = f"http://{u.hostname}:{port}" if port else f"http://{u.hostname}"
+        return {
+            "sid": sid,
+            "region": region,
+            "socks_url": resolved,
+            "http_url": f"http://{u.username}:{u.password}@{u.hostname}:{port}" if u.username else http_server,
+            "http_server": http_server,
+            "username": urllib.parse.unquote(u.username or ""),
+            "password": urllib.parse.unquote(u.password or ""),
+        }
+    return None
 
 
 def exchange_code_for_tokens(code, code_verifier, proxy_url=""):
