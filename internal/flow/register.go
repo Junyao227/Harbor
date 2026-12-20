@@ -57,23 +57,32 @@ func Register(ctx context.Context, s *Session, d Deps, req Request) (*Result, er
 	stage := "打开验证页"
 	log("正在处理 %s —— %s", req.Email, stage)
 
-	if err := s.Bootstrap(ctx, req.Email); err != nil {
-		return nil, wrap(stage, err)
-	}
-	humanPause(ctx, 700, 1800)
-
 	var prePassword string
 	var pwRegistered bool
 	if req.SetPassword {
+		if err := s.BootstrapForPasswordSignup(ctx); err != nil {
+			return nil, wrap(stage, err)
+		}
+		humanPause(ctx, 700, 1800)
+
 		stage = "密码注册"
 		prePassword = randomPassword()
 		log("正在处理 %s —— %s", req.Email, stage)
 		if ok, perr := s.RegisterWithPassword(ctx, req.Email, prePassword); ok {
 			pwRegistered = true
-			log("%s 已走标准密码注册流（authorize/continue -> user/register）", req.Email)
+			log("%s 已走标准密码注册流（authorize/continue -> user/register -> email-otp/send）", req.Email)
 		} else {
 			log("%s 标准密码注册流未命中（%v），回退免密发码注册", req.Email, perr)
+			if berr := s.Bootstrap(ctx, req.Email); berr != nil {
+				return nil, wrap("打开验证页", berr)
+			}
+			humanPause(ctx, 500, 1200)
 		}
+	} else {
+		if err := s.Bootstrap(ctx, req.Email); err != nil {
+			return nil, wrap(stage, err)
+		}
+		humanPause(ctx, 700, 1800)
 	}
 
 	if !pwRegistered {

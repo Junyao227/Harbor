@@ -240,8 +240,18 @@ func (s *Session) authHdr(ctx context.Context, kind, referer string, extra map[s
 	return h, nil
 }
 
-// Bootstrap 打开带活动落地页来源的注册验证页。
+// Bootstrap 打开带活动落地页来源的注册验证页（带 login_hint，适合免密 OTP 路径）。
 func (s *Session) Bootstrap(ctx context.Context, email string) error {
+	return s.bootstrap(ctx, email)
+}
+
+// BootstrapForPasswordSignup 打开标准密码注册页（不带 login_hint，停在 /log-in-or-create-account，
+// 以便后续 authorize/continue -> user/register -> email-otp/send 严格按浏览器步骤推进）。
+func (s *Session) BootstrapForPasswordSignup(ctx context.Context) error {
+	return s.bootstrap(ctx, "")
+}
+
+func (s *Session) bootstrap(ctx context.Context, email string) error {
 	resp, _, err := s.do(ctx, http.MethodGet, promoLanding, nil, map[string]string{
 		"accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 		"sec-fetch-dest":            "document",
@@ -269,8 +279,11 @@ func (s *Session) Bootstrap(ctx context.Context, email string) error {
 	}
 
 	u := fmt.Sprintf("%s/api/auth/signin/openai?prompt=login&screen_hint=signup"+
-		"&auth_session_logging_id=%s&login_hint=%s",
-		home, randUUID(), url.QueryEscape(email))
+		"&auth_session_logging_id=%s",
+		home, randUUID())
+	if strings.TrimSpace(email) != "" {
+		u += "&login_hint=" + url.QueryEscape(email)
+	}
 	form := "callbackUrl=" + url.QueryEscape(promoLanding) + "&csrfToken=" + csrf.Token + "&json=true"
 	resp, raw, err = s.do(ctx, http.MethodPost, u, strings.NewReader(form), map[string]string{
 		"accept":         "*/*",
@@ -350,6 +363,22 @@ func (s *Session) RegisterWithPassword(ctx context.Context, email, password stri
 	}
 	if resp2.StatusCode != 200 {
 		return false, fmt.Errorf("user/register HTTP %d: %s", resp2.StatusCode, snippet(raw2))
+	}
+
+	// 与真实浏览器一致：user/register 成功后立即 GET /api/accounts/email-otp/send 触发首封验证码邮件
+	resp3, raw3, err := s.do(ctx, http.MethodGet, authBase+"/api/accounts/email-otp/send", nil, map[string]string{
+		"accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"referer":                   authBase + "/create-account/password",
+		"sec-fetch-dest":            "document",
+		"sec-fetch-mode":            "navigate",
+		"sec-fetch-site":            "same-origin",
+		"upgrade-insecure-requests": "1",
+	})
+	if err != nil {
+		return false, err
+	}
+	if resp3.StatusCode >= 400 {
+		return false, fmt.Errorf("email-otp/send HTTP %d: %s", resp3.StatusCode, snippet(raw3))
 	}
 	return true, nil
 }

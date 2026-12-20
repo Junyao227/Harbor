@@ -8,6 +8,11 @@
 - 一步到位：Q1 通过后直接换新登录态，省掉一次 401 往返
 - 明细虚拟滚动，支撑大批量
 
+## [1.5.1] - 2026-12-20
+
+### 修复
+- **修复标准密码注册流 `user/register` 报 `HTTP 400 授权步骤无效`**：密码注册前改用不带 `login_hint` 的 `BootstrapForPasswordSignup` 停在 `/log-in-or-create-account`，并在 `user/register` 200 后按真实浏览器顺序调用 `GET /api/accounts/email-otp/send` 触发首封验证码邮件。
+
 ## [1.5.0] - 2026-12-20
 
 ### 优化

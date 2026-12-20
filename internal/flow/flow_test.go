@@ -244,6 +244,7 @@ func TestRegisterWithPasswordHappyPath(t *testing.T) {
 	r := baseRoutes()
 	r["auth.openai.com/api/accounts/authorize/continue"] = fakeResp{200, `{"page":{"type":"create_account_password"}}`}
 	r["auth.openai.com/api/accounts/user/register"] = fakeResp{200, `{"page":{"type":"email_otp_verification"}}`}
+	r["auth.openai.com/api/accounts/email-otp/send"] = fakeResp{200, "<html>verify</html>"}
 	c := newFake(r)
 	res, err := Register(context.Background(), newSession(c), okDeps(),
 		Request{Email: "pw@b.com", OrderID: 1, SetPassword: true})
@@ -254,8 +255,8 @@ func TestRegisterWithPasswordHappyPath(t *testing.T) {
 		t.Fatalf("expected password set during register, got has=%v len=%d", res.HasPassword, len(res.Password))
 	}
 	joined := strings.Join(c.seen, ",")
-	if !strings.Contains(joined, "authorize/continue") || !strings.Contains(joined, "user/register") {
-		t.Fatalf("expected authorize/continue and user/register in flow: %v", c.seen)
+	if !strings.Contains(joined, "authorize/continue") || !strings.Contains(joined, "user/register") || !strings.Contains(joined, "email-otp/send") {
+		t.Fatalf("expected authorize/continue, user/register and email-otp/send in flow: %v", c.seen)
 	}
 	if strings.Contains(joined, "password/add") {
 		t.Fatalf("should not call password/add when user/register succeeded: %v", c.seen)
