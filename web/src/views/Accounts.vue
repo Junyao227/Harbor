@@ -345,14 +345,15 @@ const rlBatchRunning = ref(false)
 const rlStopFlag = ref(false)
 const rlProg = ref({ done: 0, total: 0, ok: 0, fail: 0 })
 const savedAccConc = Number(window.localStorage.getItem('harbor_acc_conc')) || 5
-const rlConcurrency = ref([1, 3, 5, 10, 20].includes(savedAccConc) ? savedAccConc : 5)
+const rlConcurrency = ref(Math.max(1, Math.min(1000, Math.floor(savedAccConc))))
 
 let protoLogSeq = 0
 let protoLogTimer: number | null = null
 let protoLogInFlight = false
 
 function setRlConcurrency(v: number) {
-  const n = Number(v) || 5
+  const raw = Number(v)
+  const n = Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(1000, Math.floor(raw))) : 5
   rlConcurrency.value = n
   try {
     window.localStorage.setItem('harbor_acc_conc', String(n))
@@ -504,7 +505,7 @@ async function reloginBatch() {
   rlPanelOpen.value = true
   rlProg.value = { done: 0, total: ids.length, ok: 0, fail: 0 }
   busy.value = true
-  const conc = Math.max(1, Math.min(20, Number(rlConcurrency.value) || 5))
+  const conc = Math.max(1, Math.min(1000, Number(rlConcurrency.value) || 5))
   addRlLog(`开始批量重新登录：共 ${ids.length} 个账号（并发 ${conc} 线程）`, 'info')
   let cursor = 0
   const workers = Array.from({ length: Math.min(conc, ids.length) }, async () => {
@@ -565,7 +566,7 @@ async function promoUpdateATAndRefresh() {
   rlPanelOpen.value = true
   rlProg.value = { done: 0, total: ids.length, ok: 0, fail: 0 }
   busy.value = true
-  const conc = Math.max(1, Math.min(20, Number(rlConcurrency.value) || 5))
+  const conc = Math.max(1, Math.min(1000, Number(rlConcurrency.value) || 5))
   let stillGood = 0
   let gone = 0
   addRlLog(`开始更新AT并刷新优惠：共 ${ids.length} 个账号（并发 ${conc} 线程）`, 'info')
@@ -931,18 +932,19 @@ onUnmounted(() => {
       <button class="btn-ghost" @click="selectAllPages">{{ tf('acc.selectAll', { n: total }) }}</button>
       <button class="btn-ghost" :disabled="busy" @click="checkPrice">{{ t('acc.checkPrice') }}</button>
       <button class="btn-ghost" :disabled="busy" @click="refreshSession">{{ t('acc.refreshSession') }}</button>
-      <select
-        :value="rlConcurrency"
-        :disabled="rlBatchRunning"
-        style="width: 110px"
-        @change="setRlConcurrency(Number(($event.target as HTMLSelectElement).value))"
-      >
-        <option :value="1">并发 1 线程</option>
-        <option :value="3">并发 3 线程</option>
-        <option :value="5">并发 5 线程</option>
-        <option :value="10">并发 10 线程</option>
-        <option :value="20">并发 20 线程</option>
-      </select>
+      <label class="row" style="gap: 4px; align-items: center" title="协议重登并发线程数（1–1000）">
+        <span class="muted" style="font-size: 12px; white-space: nowrap">并发</span>
+        <input
+          type="number"
+          min="1"
+          max="1000"
+          step="1"
+          :value="rlConcurrency"
+          :disabled="rlBatchRunning"
+          style="width: 78px; text-align: center"
+          @change="setRlConcurrency(Number(($event.target as HTMLInputElement).value))"
+        />
+      </label>
       <button class="btn-plain" :disabled="busy" @click="reloginBatch">
         {{ rlBatchRunning ? `重登中 (${rlProg.done}/${rlProg.total})` : (picked.size > 0 ? `协议重登所选 (${picked.size})` : '协议重登当前页') }}
       </button>

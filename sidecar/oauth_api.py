@@ -2343,7 +2343,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    request_queue_size = 64
+    request_queue_size = 1024
 
 
 if __name__ == "__main__":
