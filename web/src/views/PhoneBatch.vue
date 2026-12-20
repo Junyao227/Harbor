@@ -87,7 +87,7 @@ function clearPending() {
 }
 
 const phoneCfg = ref({
-  add_phone: true,
+  add_phone: false,
   phone_service: 'dr',
   phone_min_price: 0.03,
   phone_max_price: 0.09,
