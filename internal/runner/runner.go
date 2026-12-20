@@ -551,7 +551,16 @@ func isRetryableRegisterErr(err error) bool {
 		strings.Contains(low, "session_expired") ||
 		strings.Contains(low, "invalid_session") ||
 		strings.Contains(low, "eof") ||
-		strings.Contains(low, "connection reset")
+		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "timed out") ||
+		strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "proxy responded with non 200") ||
+		strings.Contains(low, "500 internal server error") ||
+		strings.Contains(low, "502 bad gateway") ||
+		strings.Contains(low, "503 service unavailable") ||
+		strings.Contains(low, "tls handshake")
 }
 
 func mfaStateOf(secret string, hasPassword, wantPassword bool) string {

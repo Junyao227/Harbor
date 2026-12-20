@@ -9,16 +9,13 @@ import (
 	"fmt"
 	"html"
 	"io"
+	stdhttp "net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	http "github.com/bogdanfinn/fhttp"
-
-	"github.com/chixi/harbor/internal/netx"
 )
 
 // CustomEntry 表示一条自定义邮箱及其取码 API 地址。
@@ -426,33 +423,32 @@ type customMessage struct {
 	HTMLBody   string `json:"html_body"`
 }
 
+var customDirectClient = &stdhttp.Client{
+	Transport: &stdhttp.Transport{
+		MaxIdleConns:        512,
+		MaxIdleConnsPerHost: 256,
+		IdleConnTimeout:     30 * time.Second,
+		ForceAttemptHTTP2:   true,
+	},
+}
+
 func fetchCustomMessages(ctx context.Context, rawURL, proxy string) ([]customMessage, error) {
 	targetURL := toJSONFeedURL(rawURL)
-	doFetch := func(useProxy string) ([]byte, int, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-		if err != nil {
-			return nil, 0, err
-		}
-		req.Header.Set("accept", "application/json, text/html;q=0.9, */*;q=0.8")
-		cl, err := netx.NewClient(useProxy, "")
-		if err != nil {
-			return nil, 0, err
-		}
-		resp, err := cl.Do(req)
-		if err != nil {
-			return nil, 0, err
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-		return raw, resp.StatusCode, err
-	}
-
-	// 直连拉取自定义邮箱接口，避免轮询消耗付费住宅代理流量
-	raw, _, err := doFetch("")
+	// 直连复用长连接池拉取自定义邮箱接口，避免每次轮询重建 TLS 连接并零消耗代理流量
+	req, err := stdhttp.NewRequestWithContext(ctx, stdhttp.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
-
+	req.Header.Set("accept", "application/json, text/html;q=0.9, */*;q=0.8")
+	resp, err := customDirectClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		return nil, err
+	}
 	return parseCustomMessages(raw), nil
 }
 
