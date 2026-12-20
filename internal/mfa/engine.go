@@ -318,6 +318,15 @@ func (e *Engine) Start(ctx context.Context, ids []int64, proxy string) (int, err
 
 // StartWithConcurrency 把一批账号投入队列，并限制同时运行的并发数（1-50）。
 func (e *Engine) StartWithConcurrency(ctx context.Context, ids []int64, proxy string, concurrency int) (int, error) {
+	return e.startWithOptions(ctx, ids, proxy, concurrency, false)
+}
+
+// StartPhoneBatch 手动批量接码入口：仅对本批账号强制执行 Q6 接码，不修改全局 settings.add_phone 开关。
+func (e *Engine) StartPhoneBatch(ctx context.Context, ids []int64, proxy string, concurrency int) (int, error) {
+	return e.startWithOptions(ctx, ids, proxy, concurrency, true)
+}
+
+func (e *Engine) startWithOptions(ctx context.Context, ids []int64, proxy string, concurrency int, forcePhone bool) (int, error) {
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -351,7 +360,7 @@ func (e *Engine) StartWithConcurrency(ctx context.Context, ids []int64, proxy st
 			continue
 		}
 		needMFA := acc.TotpSecret == ""
-		needPhone := stCfg.AddPhone && acc.Phone == ""
+		needPhone := (forcePhone || stCfg.AddPhone) && acc.Phone == ""
 		if !needMFA && !needPhone {
 			continue
 		}
@@ -397,7 +406,7 @@ func (e *Engine) StartWithConcurrency(ctx context.Context, ids []int64, proxy st
 			case <-runCtx.Done():
 				return
 			}
-			e.runOne(runCtx, id, email)
+			e.runOne(runCtx, id, email, forcePhone)
 		}(id, acc.Email)
 	}
 	// 队列本来就空着又有新活，才需要等它排空
@@ -427,7 +436,7 @@ func (e *Engine) NotifyMainFinished() {
 	}
 }
 
-func (e *Engine) runOne(ctx context.Context, id int64, email string) {
+func (e *Engine) runOne(ctx context.Context, id int64, email string, forcePhone bool) {
 	acc, err := e.Store.GetAccount(ctx, id)
 	if err != nil || acc.Deleted {
 		return
@@ -449,7 +458,7 @@ func (e *Engine) runOne(ctx context.Context, id int64, email string) {
 	}
 	ctx = flow.WithProfile(ctx, fp)
 	if acc.TotpSecret != "" {
-		if stCfg.AddPhone && acc.Phone == "" {
+		if (forcePhone || stCfg.AddPhone) && acc.Phone == "" {
 			e.runAddPhone(ctx, id, email, &acc, stCfg)
 			e.clear(id)
 		}
@@ -545,7 +554,7 @@ func (e *Engine) runOne(ctx context.Context, id int64, email string) {
 		e.OnMFABound(ctx, id)
 	}
 
-	if stCfg.AddPhone && acc.Phone == "" {
+	if (forcePhone || stCfg.AddPhone) && acc.Phone == "" {
 		e.runAddPhone(ctx, id, email, &acc, stCfg)
 	}
 	e.clear(id)

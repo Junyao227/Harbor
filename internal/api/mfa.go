@@ -106,7 +106,7 @@ func (s *Server) handleMFABoard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handlePhoneStart 批量接码：确保开启 add_phone 并按指定并发数把选中（或全部未接码）账号投递进 Q6。
+// handlePhoneStart 批量接码：按指定并发数把选中（或全部未接码）账号投递进 Q6，不改动全局 add_phone 自动开关。
 func (s *Server) handlePhoneStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		IDs         []int64 `json:"ids"`
@@ -125,10 +125,6 @@ func (s *Server) handlePhoneStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if !st.AddPhone {
-		st.AddPhone = true
-		_ = s.Store.PutSettings(r.Context(), st)
-	}
 	ids := in.IDs
 	if in.All || len(ids) == 0 {
 		ids, err = s.Store.PendingPhoneIDs(r.Context())
@@ -141,7 +137,7 @@ func (s *Server) handlePhoneStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": 0})
 		return
 	}
-	n, err := s.MFA.StartWithConcurrency(r.Context(), ids, st.Proxy, in.Concurrency)
+	n, err := s.MFA.StartPhoneBatch(r.Context(), ids, st.Proxy, in.Concurrency)
 	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
