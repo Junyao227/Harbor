@@ -349,6 +349,7 @@ const rlConcurrency = ref([1, 3, 5, 10, 20].includes(savedAccConc) ? savedAccCon
 
 let protoLogSeq = 0
 let protoLogTimer: number | null = null
+let protoLogInFlight = false
 
 function setRlConcurrency(v: number) {
   const n = Number(v) || 5
@@ -367,16 +368,33 @@ function classifyRlLevel(text: string) {
 }
 
 async function pollProtoLogs() {
+  if (protoLogInFlight) return
   if (!rlPanelOpen.value && !rlBatchRunning.value && Object.keys(reloginBusy.value).length === 0) return
+  protoLogInFlight = true
   try {
     const resp = await fetch(`/api/oauth/logs?since=${protoLogSeq}`, { cache: 'no-store' })
     if (!resp.ok) return
     const j = await resp.json()
-    if (typeof j.seq === 'number') protoLogSeq = j.seq
-    if (Array.isArray(j.items) && j.items.length) {
-      protoLogs.value = [...[...j.items].reverse(), ...protoLogs.value].slice(0, 300)
+    if (typeof j.seq === 'number') {
+      if (j.seq < protoLogSeq) {
+        // 后端重启导致序号归零，重置游标并重新拉取
+        protoLogSeq = 0
+        protoLogs.value = []
+        return
+      }
+      protoLogSeq = j.seq
     }
-  } catch {}
+    if (Array.isArray(j.items) && j.items.length) {
+      const byId = new Map<number, { i: number | string; at: string; text: string }>()
+      for (const item of protoLogs.value) byId.set(Number(item.i), item)
+      for (const item of j.items) byId.set(Number(item.i), item)
+      protoLogs.value = Array.from(byId.values())
+        .sort((a, b) => Number(b.i) - Number(a.i))
+        .slice(0, 300)
+    }
+  } catch {} finally {
+    protoLogInFlight = false
+  }
 }
 
 function ensureProtoPoller() {
