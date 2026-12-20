@@ -318,8 +318,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if v < 1 {
 			v = 1
 		}
-		if v > 100 {
-			v = 100
+		if v > 1000 {
+			v = 1000
 		}
 		cur.SessionWatchConcurrency = v
 	}

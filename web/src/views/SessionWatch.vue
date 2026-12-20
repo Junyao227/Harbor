@@ -114,7 +114,7 @@ async function saveCfg() {
   msg.value = ''
   try {
     const hrs = Number(intervalHours.value) > 0 ? Number(intervalHours.value) : 6
-    const conc = Math.min(100, Math.max(1, Number(watchConc.value) || 5))
+    const conc = Math.min(1000, Math.max(1, Number(watchConc.value) || 5))
     const r = await fetch('/api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -263,8 +263,8 @@ onBeforeUnmount(() => {
       <div class="row" style="gap: 8px">
         <span class="muted" style="font-size: 12px">单账号间隔（小时）</span>
         <input v-model.number="intervalHours" type="number" min="0.5" step="0.5" style="width: 80px" />
-        <span class="muted" style="font-size: 12px">巡检并发（1–100）</span>
-        <input v-model.number="watchConc" type="number" min="1" max="100" style="width: 76px" />
+        <span class="muted" style="font-size: 12px">巡检并发（1–1000）</span>
+        <input v-model.number="watchConc" type="number" min="1" max="1000" style="width: 82px" />
         <button class="btn-plain" :disabled="savingCfg" @click="saveCfg">
           {{ savingCfg ? '保存中…' : '保存设置' }}
         </button>

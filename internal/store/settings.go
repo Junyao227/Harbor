@@ -53,8 +53,8 @@ func clampWatchConc(v, def int) int {
 	if v < 1 {
 		return def
 	}
-	if v > 100 {
-		return 100
+	if v > 1000 {
+		return 1000
 	}
 	return v
 }

@@ -273,15 +273,15 @@ func (s *Server) runSessionWatchBatch(ctx context.Context) (hasMore bool) {
 	if conc < 1 {
 		conc = 5
 	}
-	if conc > 100 {
-		conc = 100
+	if conc > 1000 {
+		conc = 1000
 	}
 	batchLimit := conc * 2
 	if batchLimit < 6 {
 		batchLimit = 6
 	}
-	if batchLimit > 200 {
-		batchLimit = 200
+	if batchLimit > 2000 {
+		batchLimit = 2000
 	}
 
 	cutoff := time.Now().Unix() - int64(hours*3600)

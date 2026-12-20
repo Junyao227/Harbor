@@ -158,7 +158,7 @@ async function save() {
     add_mfa: v.value.add_mfa,
     auto_session_check: v.value.auto_session_check,
     session_check_hours: Number(v.value.session_check_hours) > 0 ? Number(v.value.session_check_hours) : 6,
-    session_watch_concurrency: Math.min(100, Math.max(1, Number(v.value.session_watch_concurrency) || 5)),
+    session_watch_concurrency: Math.min(1000, Math.max(1, Number(v.value.session_watch_concurrency) || 5)),
     price_watch_concurrency: Math.min(100, Math.max(1, Number(v.value.price_watch_concurrency) || 10)),
   }
   const r = await fetch('/api/settings', { method: 'PUT', body: JSON.stringify(body) })
@@ -331,8 +331,8 @@ function rememberSoon() {
         <input v-model.number="v.session_check_hours" type="number" min="0.5" step="0.5" placeholder="6" />
       </div>
       <div>
-        <label class="f">定时会话巡检并发（1–100）</label>
-        <input v-model.number="v.session_watch_concurrency" type="number" min="1" max="100" placeholder="5" />
+        <label class="f">定时会话巡检并发（1–1000）</label>
+        <input v-model.number="v.session_watch_concurrency" type="number" min="1" max="1000" placeholder="5" />
       </div>
       <div>
         <label class="f">自动查优惠价并发（1–100）</label>
