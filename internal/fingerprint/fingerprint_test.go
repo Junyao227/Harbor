@@ -93,7 +93,7 @@ func TestFieldDomains(t *testing.T) {
 		if p.Height < 720 || p.Height > 1440 {
 			t.Fatalf("height out of range: %d", p.Height)
 		}
-		if !strings.Contains(p.UA, "Macintosh; Intel Mac OS X 10_15_7") {
+		if !strings.Contains(p.UA, "Macintosh; Intel Mac OS X 10_15_7") && !strings.Contains(p.UA, "Windows NT 10.0; Win64; x64") {
 			t.Fatalf("bad ua: %s", p.UA)
 		}
 		if p.IsSafari {
@@ -104,11 +104,15 @@ func TestFieldDomains(t *testing.T) {
 				t.Fatalf("safari must not send sec-ch-ua")
 			}
 		} else {
-			if !strings.Contains(p.UA, "Chrome/146.") && !strings.Contains(p.UA, "Chrome/150.") && !strings.Contains(p.UA, "Chrome/152.") {
+			if !strings.Contains(p.UA, "Chrome/157.") && !strings.Contains(p.UA, "Chrome/158.") && !strings.Contains(p.UA, "Chrome/159.") {
 				t.Fatalf("bad chrome ua: %s", p.UA)
 			}
-			if p.Headers()["sec-ch-ua-platform"] != `"macOS"` {
-				t.Fatalf("bad platform: %s", p.Headers()["sec-ch-ua-platform"])
+			wantPlat := `"macOS"`
+			if strings.Contains(p.UA, "Windows NT") {
+				wantPlat = `"Windows"`
+			}
+			if p.Headers()["sec-ch-ua-platform"] != wantPlat {
+				t.Fatalf("bad platform: got %s want %s", p.Headers()["sec-ch-ua-platform"], wantPlat)
 			}
 		}
 		if p.Lang == "" || strings.Contains(p.Lang, ",") {

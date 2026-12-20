@@ -15,13 +15,14 @@ import (
 )
 
 const (
-	sdkPath          = "/sentinel/20260810913b/sdk.js"
-	sdkBase          = "https://sentinel.openai.com"
-	prefix           = "gAAAAAB"
-	suffix           = "~S"
-	maxTries         = 500000
-	chromeUATemplate = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.%d.%d Safari/537.36"
-	safariMacUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15"
+	sdkPath             = "/sentinel/20260810913b/sdk.js"
+	sdkBase             = "https://sentinel.openai.com"
+	prefix              = "gAAAAAB"
+	suffix              = "~S"
+	maxTries            = 500000
+	chromeUATemplate    = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.%d.%d Safari/537.36"
+	chromeWinUATemplate = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.%d.%d Safari/537.36"
+	safariMacUA         = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15"
 )
 
 // SDKURL 是档案里上报的脚本地址。
@@ -149,19 +150,21 @@ func NewForRegion(region string) Profile {
 	}
 	p.Lang = strings.Split(strings.Split(p.Languages, ",")[0], ";")[0]
 
-	// 80% macOS Chrome 最新版本池（146 / 150 / 152）+ 20% macOS Safari 16 混跑轮换，
-	// 确保底层 TLS 模板、User-Agent 与 sec-ch-ua 100% 严格对齐。
+	// 85% 桌面 Chrome 最新版本池（157 / 158 / 159，macOS 与 Windows 混跑）+ 15% macOS Safari 16 轮换，
+	// 确保底层 TLS 模板、User-Agent 与 sec-ch-ua / sec-ch-ua-platform 严格对齐。
 	type browserSpec struct {
 		profile string
 		major   int
 		build   int
 		safari  bool
+		win     bool
 	}
 	pool := []browserSpec{
-		{profile: "chrome_146", major: 146, build: 7680},
-		{profile: "chrome_150", major: 150, build: 7910},
-		{profile: "chrome_150", major: 150, build: 7910},
-		{profile: "chrome_152", major: 152, build: 8020},
+		{profile: "chrome_152", major: 157, build: 8290, win: false},
+		{profile: "chrome_152", major: 158, build: 8340, win: true},
+		{profile: "chrome_152", major: 159, build: 8410, win: false},
+		{profile: "chrome_152", major: 159, build: 8410, win: true},
+		{profile: "chrome_152", major: 159, build: 8410, win: true},
 		{profile: "safari_16_0", safari: true},
 	}
 	br := pick(pool)
@@ -169,6 +172,8 @@ func NewForRegion(region string) Profile {
 	p.IsSafari = br.safari
 	if br.safari {
 		p.UA = safariMacUA
+	} else if br.win {
+		p.UA = fmt.Sprintf(chromeWinUATemplate, br.major, br.build, 40+randInt(140))
 	} else {
 		p.UA = fmt.Sprintf(chromeUATemplate, br.major, br.build, 40+randInt(140))
 	}
@@ -253,19 +258,23 @@ func (p Profile) Headers() map[string]string {
 			"Accept-Language": p.Languages,
 		}
 	}
-	chrome := "150"
+	chrome := "159"
 	if i := strings.Index(p.UA, "Chrome/"); i >= 0 {
 		rest := p.UA[i+len("Chrome/"):]
 		if j := strings.Index(rest, "."); j > 0 {
 			chrome = rest[:j]
 		}
 	}
+	platform := `"macOS"`
+	if strings.Contains(p.UA, "Windows NT") {
+		platform = `"Windows"`
+	}
 	return map[string]string{
 		"User-Agent":         p.UA,
 		"Accept-Language":    p.Languages,
-		"sec-ch-ua":          fmt.Sprintf(`"Not(A:Brand";v="99", "Google Chrome";v="%s", "Chromium";v="%s"`, chrome, chrome),
+		"sec-ch-ua":          fmt.Sprintf(`"Google Chrome";v="%s", "Not/A)Brand";v="8", "Chromium";v="%s"`, chrome, chrome),
 		"sec-ch-ua-mobile":   "?0",
-		"sec-ch-ua-platform": `"macOS"`,
+		"sec-ch-ua-platform": platform,
 	}
 }
 

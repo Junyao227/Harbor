@@ -240,6 +240,28 @@ func TestRegisterPasswordFailureKeepsAccount(t *testing.T) {
 	}
 }
 
+func TestRegisterWithPasswordHappyPath(t *testing.T) {
+	r := baseRoutes()
+	r["auth.openai.com/api/accounts/authorize/continue"] = fakeResp{200, `{"page":{"type":"create_account_password"}}`}
+	r["auth.openai.com/api/accounts/user/register"] = fakeResp{200, `{"page":{"type":"email_otp_verification"}}`}
+	c := newFake(r)
+	res, err := Register(context.Background(), newSession(c), okDeps(),
+		Request{Email: "pw@b.com", OrderID: 1, SetPassword: true})
+	if err != nil {
+		t.Fatalf("register with password: %v", err)
+	}
+	if !res.HasPassword || len(res.Password) != 16 {
+		t.Fatalf("expected password set during register, got has=%v len=%d", res.HasPassword, len(res.Password))
+	}
+	joined := strings.Join(c.seen, ",")
+	if !strings.Contains(joined, "authorize/continue") || !strings.Contains(joined, "user/register") {
+		t.Fatalf("expected authorize/continue and user/register in flow: %v", c.seen)
+	}
+	if strings.Contains(joined, "password/add") {
+		t.Fatalf("should not call password/add when user/register succeeded: %v", c.seen)
+	}
+}
+
 func TestNamesAndPasswordsVary(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 50; i++ {

@@ -62,10 +62,26 @@ func Register(ctx context.Context, s *Session, d Deps, req Request) (*Result, er
 	}
 	humanPause(ctx, 700, 1800)
 
-	stage = "发送验证码"
-	log("正在处理 %s —— %s", req.Email, stage)
-	if err := s.SendOTP(ctx); err != nil {
-		return nil, wrap(stage, err)
+	var prePassword string
+	var pwRegistered bool
+	if req.SetPassword {
+		stage = "密码注册"
+		prePassword = randomPassword()
+		log("正在处理 %s —— %s", req.Email, stage)
+		if ok, perr := s.RegisterWithPassword(ctx, req.Email, prePassword); ok {
+			pwRegistered = true
+			log("%s 已走标准密码注册流（authorize/continue -> user/register）", req.Email)
+		} else {
+			log("%s 标准密码注册流未命中（%v），回退免密发码注册", req.Email, perr)
+		}
+	}
+
+	if !pwRegistered {
+		stage = "发送验证码"
+		log("正在处理 %s —— %s", req.Email, stage)
+		if err := s.SendOTP(ctx); err != nil {
+			return nil, wrap(stage, err)
+		}
 	}
 
 	var page string
@@ -133,7 +149,11 @@ func Register(ctx context.Context, s *Session, d Deps, req Request) (*Result, er
 
 	res := &Result{Email: req.Email, Name: name, Birthdate: birth, Token: token, FPJSON: s.Profile.Marshal()}
 
-	if req.SetPassword {
+	if pwRegistered {
+		res.Password = prePassword
+		res.HasPassword = true
+		log("%s 建档完成（注册阶段已设密码，免二次收码）", req.Email)
+	} else if req.SetPassword {
 		humanPause(ctx, 900, 2200)
 		stage = "写入密码"
 		password := randomPassword()

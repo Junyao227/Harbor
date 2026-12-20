@@ -8,6 +8,13 @@
 - 一步到位：Q1 通过后直接换新登录态，省掉一次 401 往返
 - 明细虚拟滚动，支撑大批量
 
+## [1.5.0] - 2026-12-20
+
+### 优化
+- **注册流程升级为标准密码注册流**：当开启写入密码时，优先走 `authorize/continue -> user/register` 在建号阶段直接设密并触发单次邮箱验证码（无需建号后二次收码补设密码），若上游未命中则自动平滑回退到原免密发码流。
+- **注册入口对齐活动落地页**：`Bootstrap` 首页访问、`Referer` 与 `callbackUrl` 统一携带 `/?promo_campaign=plus-1-month-free`。
+- **更新桌面浏览器指纹至 Chrome 157–159**：`internal/fingerprint` 升级 UA、`sec-ch-ua` 版本并支持 macOS / Windows 桌面混跑对齐。
+
 ## [1.4.2] - 2026-12-19
 
 ### 优化

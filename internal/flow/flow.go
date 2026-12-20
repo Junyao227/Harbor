@@ -19,10 +19,11 @@ import (
 
 // 上游地址。
 const (
-	home      = "https://chatgpt.com"
-	authBase  = "https://auth.openai.com"
-	guardBase = "https://sentinel.openai.com"
-	callback  = home + "/api/auth/callback/openai"
+	home         = "https://chatgpt.com"
+	promoLanding = home + "/?promo_campaign=plus-1-month-free"
+	authBase     = "https://auth.openai.com"
+	guardBase    = "https://sentinel.openai.com"
+	callback     = home + "/api/auth/callback/openai"
 )
 
 // ErrBlocked 表示出口被拦，值得换 IP 重试。
@@ -239,9 +240,9 @@ func (s *Session) authHdr(ctx context.Context, kind, referer string, extra map[s
 	return h, nil
 }
 
-// Bootstrap 打开验证页。
+// Bootstrap 打开带活动落地页来源的注册验证页。
 func (s *Session) Bootstrap(ctx context.Context, email string) error {
-	resp, _, err := s.do(ctx, http.MethodGet, home+"/", nil, map[string]string{
+	resp, _, err := s.do(ctx, http.MethodGet, promoLanding, nil, map[string]string{
 		"accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 		"sec-fetch-dest":            "document",
 		"sec-fetch-mode":            "navigate",
@@ -256,7 +257,7 @@ func (s *Session) Bootstrap(ctx context.Context, email string) error {
 	}
 
 	_, raw, err := s.do(ctx, http.MethodGet, home+"/api/auth/csrf", nil,
-		map[string]string{"referer": home + "/"})
+		map[string]string{"referer": promoLanding})
 	if err != nil {
 		return err
 	}
@@ -270,12 +271,12 @@ func (s *Session) Bootstrap(ctx context.Context, email string) error {
 	u := fmt.Sprintf("%s/api/auth/signin/openai?prompt=login&screen_hint=signup"+
 		"&auth_session_logging_id=%s&login_hint=%s",
 		home, randUUID(), url.QueryEscape(email))
-	form := "callbackUrl=" + url.QueryEscape(home+"/") + "&csrfToken=" + csrf.Token + "&json=true"
+	form := "callbackUrl=" + url.QueryEscape(promoLanding) + "&csrfToken=" + csrf.Token + "&json=true"
 	resp, raw, err = s.do(ctx, http.MethodPost, u, strings.NewReader(form), map[string]string{
 		"accept":         "*/*",
 		"content-type":   "application/x-www-form-urlencoded;charset=UTF-8",
 		"origin":         home,
-		"referer":        home + "/",
+		"referer":        promoLanding,
 		"sec-fetch-dest": "empty",
 		"sec-fetch-mode": "cors",
 		"sec-fetch-site": "same-origin",
@@ -312,6 +313,45 @@ func (s *Session) Bootstrap(ctx context.Context, email string) error {
 	default:
 		return fmt.Errorf("授权页 HTTP %d", resp.StatusCode)
 	}
+}
+
+// RegisterWithPassword 走标准邮箱+密码注册路径（authorize/continue -> user/register），
+// 成功后上游会自动发送邮箱验证码；若上游不接受则返回 false，由调用方平滑回退到免密 OTP 注册流。
+func (s *Session) RegisterWithPassword(ctx context.Context, email, password string) (bool, error) {
+	h1, err := s.authHdr(ctx, "authorize_continue", authBase+"/log-in-or-create-account", nil)
+	if err != nil {
+		return false, err
+	}
+	b1, _ := json.Marshal(map[string]any{
+		"username":    map[string]string{"kind": "email", "value": email},
+		"screen_hint": "signup",
+	})
+	resp1, raw1, err := s.do(ctx, http.MethodPost, authBase+"/api/accounts/authorize/continue",
+		strings.NewReader(string(b1)), h1)
+	if err != nil {
+		return false, err
+	}
+	if resp1.StatusCode != 200 {
+		return false, fmt.Errorf("authorize/continue HTTP %d: %s", resp1.StatusCode, snippet(raw1))
+	}
+
+	h2, err := s.authHdr(ctx, "username_password_create", authBase+"/create-account/password", nil)
+	if err != nil {
+		return false, err
+	}
+	b2, _ := json.Marshal(map[string]string{
+		"username": email,
+		"password": password,
+	})
+	resp2, raw2, err := s.do(ctx, http.MethodPost, authBase+"/api/accounts/user/register",
+		strings.NewReader(string(b2)), h2)
+	if err != nil {
+		return false, err
+	}
+	if resp2.StatusCode != 200 {
+		return false, fmt.Errorf("user/register HTTP %d: %s", resp2.StatusCode, snippet(raw2))
+	}
+	return true, nil
 }
 
 // SendOTP 发验证码。
