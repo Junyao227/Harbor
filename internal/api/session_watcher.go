@@ -350,8 +350,8 @@ func (s *Server) checkOneAccountSession(ctx context.Context, acc store.Account, 
 
 	if sessionValid {
 		s.pushSessionRec(WatchRecord{Email: acc.Email, Action: "会话有效", OK: true, Detail: "无需重登"})
-		// 会话仍有效：仅对 free（或未识别）账号，且未查过或距上次查价超过 24 小时才补查真实优惠资格
-		if (acc.PlanType == "" || strings.EqualFold(acc.PlanType, "free")) && (acc.PriceAt == 0 || nowTs-acc.PriceAt >= 86400) {
+		// 会话仍有效：仅对 free（或未识别）、未确认无优惠（promo_state<>none）的账号，且未查过或距上次查价超过 24 小时才补查真实优惠资格
+		if (acc.PlanType == "" || strings.EqualFold(acc.PlanType, "free")) && !strings.EqualFold(strings.TrimSpace(acc.PromoState), "none") && (acc.PriceAt == 0 || nowTs-acc.PriceAt >= 86400) {
 			promo, perr := s.checkPriceOne(ctx, acc.ID)
 			if perr == nil && promo.State != "skipped_paid" {
 				s.watchMu.Lock()
@@ -399,7 +399,10 @@ func (s *Server) checkOneAccountSession(ctx context.Context, acc store.Account, 
 	}
 	s.pushSessionRec(WatchRecord{Email: acc.Email, Action: "重登刷新成功", OK: true, Country: country})
 
-	// 3. 刷新会话成功后自动执行真实优惠资格查询（仅 free 或未识别套餐）
+	// 3. 刷新会话成功后自动执行真实优惠资格查询（跳过已确认无优惠账号）
+	if strings.EqualFold(strings.TrimSpace(acc.PromoState), "none") && acc.PriceAt > 0 {
+		return
+	}
 	promo, perr := s.checkPriceOne(ctx, acc.ID)
 	if perr == nil {
 		if promo.State != "skipped_paid" {

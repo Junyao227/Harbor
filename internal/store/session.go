@@ -24,7 +24,7 @@ func (s *Store) GetSessionOverview(ctx context.Context, cutoffUnix int64) (Sessi
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN session_at > 0 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN session_at = 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN password <> '' AND (CASE WHEN session_checked_at > session_at THEN session_checked_at ELSE session_at END) <= ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN password <> '' AND NOT (price_at > 0 AND LOWER(TRIM(COALESCE(promo_state, ''))) = 'none') AND (CASE WHEN session_checked_at > session_at THEN session_checked_at ELSE session_at END) <= ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN (plan_type = '' OR LOWER(plan_type) = 'free') AND price_at > 0 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN (plan_type = '' OR LOWER(plan_type) = 'free') AND price_at = 0 THEN 1 ELSE 0 END), 0)
 		FROM accounts
@@ -43,7 +43,7 @@ func (s *Store) ListWatchAccounts(ctx context.Context, filter string, cutoffUnix
 	case "refreshed":
 		where += " AND session_at > 0"
 	case "due":
-		where += " AND password <> '' AND (CASE WHEN session_checked_at > session_at THEN session_checked_at ELSE session_at END) <= ?"
+		where += " AND password <> '' AND NOT (price_at > 0 AND LOWER(TRIM(COALESCE(promo_state, ''))) = 'none') AND (CASE WHEN session_checked_at > session_at THEN session_checked_at ELSE session_at END) <= ?"
 		args = append(args, cutoffUnix)
 	case "priced":
 		where += " AND (plan_type = '' OR LOWER(plan_type) = 'free') AND price_at > 0"
@@ -126,7 +126,7 @@ func (s *Store) ResetUnrefreshedSessionChecks(ctx context.Context) (int64, error
 	return res.RowsAffected()
 }
 
-// DuePriceAccounts 返回已绑 2FA、未删除、套餐为 free（或未识别）且距上次查价超过 cutoffUnix（默认 1 小时）的账号。
+// DuePriceAccounts 返回已绑 2FA、未删除、套餐为 free（或未识别）、未确认无优惠（promo_state<>'none'）且距上次查价超过 cutoffUnix 的账号。
 func (s *Store) DuePriceAccounts(ctx context.Context, cutoffUnix int64, limit int) ([]Account, error) {
 	if limit < 1 {
 		limit = 30
@@ -137,6 +137,7 @@ func (s *Store) DuePriceAccounts(ctx context.Context, cutoffUnix int64, limit in
 		 WHERE deleted = 0
 		   AND totp_secret <> ''
 		   AND (plan_type = '' OR LOWER(plan_type) = 'free')
+		   AND LOWER(TRIM(COALESCE(promo_state, ''))) <> 'none'
 		   AND price_at <= ?
 		 ORDER BY (CASE WHEN price_at = 0 THEN 0 ELSE 1 END) ASC, price_at ASC, id DESC
 		 LIMIT ?`, cutoffUnix, limit)
@@ -155,17 +156,18 @@ func (s *Store) DuePriceAccounts(ctx context.Context, cutoffUnix int64, limit in
 	return out, rows.Err()
 }
 
-// DueSessionCheckAccounts 返回已到检查时间（距上次检查/刷新超过设定间隔）且未删除、已绑 2FA、有密码的账号（不限是否接码）。
+// DueSessionCheckAccounts 返回已到检查时间（距上次检查/刷新超过设定间隔）且未删除、已绑 2FA、有密码、且未确认无优惠（promo_state<>'none'）的账号。
 func (s *Store) DueSessionCheckAccounts(ctx context.Context, cutoffUnix int64, limit int) ([]Account, error) {
 	if limit < 1 {
 		limit = 10
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, email, password, totp_secret, token, proxy, session_at, session_checked_at, price_country, price_at
+		`SELECT id, email, password, totp_secret, token, proxy, session_at, session_checked_at, price_country, price_at, promo_state, plan_type
 		 FROM accounts
 		 WHERE deleted = 0
 		   AND totp_secret <> ''
 		   AND password <> ''
+		   AND NOT (price_at > 0 AND LOWER(TRIM(COALESCE(promo_state, ''))) = 'none')
 		   AND (CASE WHEN session_checked_at > session_at THEN session_checked_at ELSE session_at END) <= ?
 		 ORDER BY (CASE WHEN session_at = 0 THEN 0 ELSE 1 END) ASC,
 		          (CASE WHEN session_checked_at > session_at THEN session_checked_at ELSE session_at END) ASC,
@@ -179,7 +181,7 @@ func (s *Store) DueSessionCheckAccounts(ctx context.Context, cutoffUnix int64, l
 	for rows.Next() {
 		var a Account
 		if err := rows.Scan(&a.ID, &a.Email, &a.Password, &a.TotpSecret, &a.Token, &a.Proxy,
-			&a.SessionAt, &a.SessionCheckedAt, &a.PriceCountry, &a.PriceAt); err != nil {
+			&a.SessionAt, &a.SessionCheckedAt, &a.PriceCountry, &a.PriceAt, &a.PromoState, &a.PlanType); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
