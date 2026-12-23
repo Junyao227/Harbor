@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	sdkPath             = "/sentinel/20260810913b/sdk.js"
+	sdkPath             = "/sentinel/20261031bd56/sdk.js"
 	sdkBase             = "https://sentinel.openai.com"
 	prefix              = "gAAAAAB"
 	suffix              = "~S"

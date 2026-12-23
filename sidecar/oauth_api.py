@@ -39,7 +39,7 @@ _UPDATE_STATE = {"running": False, "ok": None, "stage": "", "message": "", "upda
 AUTH_URL = "https://auth.openai.com/oauth/authorize"
 TOKEN_URL = "https://auth.openai.com/oauth/token"
 SENTINEL_REQ_URL = "https://sentinel.openai.com/backend-api/sentinel/req"
-SENTINEL_REFERER = "https://sentinel.openai.com/backend-api/sentinel/frame.html?sv=20260810913b"
+SENTINEL_REFERER = "https://sentinel.openai.com/backend-api/sentinel/frame.html?sv=20261031bd56"
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 REDIRECT_URI = "http://localhost:1455/auth/callback"
 SCOPE = "openid email profile offline_access"

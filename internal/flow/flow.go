@@ -189,7 +189,7 @@ func (s *Session) guard(ctx context.Context, kind string) (map[string]string, er
 		strings.NewReader(body), map[string]string{
 			"content-type": "text/plain;charset=UTF-8",
 			"origin":       guardBase,
-			"referer":      guardBase + "/backend-api/sentinel/frame.html?sv=20260810913b",
+			"referer":      guardBase + "/backend-api/sentinel/frame.html?sv=20261031bd56",
 		})
 	if err != nil {
 		return nil, err
