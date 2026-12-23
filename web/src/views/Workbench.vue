@@ -363,7 +363,7 @@ onUnmounted(() => {
       </div>
       <div>
         <label class="f">{{ tf('work.threads', {}) }}</label>
-        <input v-model.number="form.threads" type="number" min="1" max="1000" />
+        <input v-model.number="form.threads" type="number" min="1" max="50" />
       </div>
       <div>
         <label class="f">{{ tf('work.delay', {}) }}</label>
