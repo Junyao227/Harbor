@@ -13,18 +13,6 @@
 
 Go 단일 바이너리 백엔드 + Vue 3 프론트엔드 + Python 순수 프로토콜 OAuth / 재로그인 사이드카
 
-<br />
-
-<a href="https://api.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
-  <img src="docs/assets/sponsor-banner.jpg" alt="스폰서 배너 - API 릴레이" width="100%" />
-</a>
-
-<br />
-
-<a href="https://store.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
-  <img src="docs/assets/sponsor-banner-faka.jpg" alt="스폰서 배너 - 스토어" width="100%" />
-</a>
-
 </div>
 
 ---

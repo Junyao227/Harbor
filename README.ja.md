@@ -13,18 +13,6 @@
 
 Go 単一バイナリサーバー + Vue 3 フロントエンド + Python 純粋プロトコル OAuth / 再ログインサイドカー
 
-<br />
-
-<a href="https://api.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
-  <img src="docs/assets/sponsor-banner.jpg" alt="スポンサーバナー - API リレー" width="100%" />
-</a>
-
-<br />
-
-<a href="https://store.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
-  <img src="docs/assets/sponsor-banner-faka.jpg" alt="スポンサーバナー - ストア" width="100%" />
-</a>
-
 </div>
 
 ---

@@ -13,18 +13,6 @@
 
 Single-binary Go backend + Vue 3 frontend + Python pure-protocol OAuth & re-login sidecar
 
-<br />
-
-<a href="https://api.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
-  <img src="docs/assets/sponsor-banner.jpg" alt="Sponsor Banner - API Relay" width="100%" />
-</a>
-
-<br />
-
-<a href="https://store.chixiaotao.cn/" target="_blank" rel="noopener noreferrer">
-  <img src="docs/assets/sponsor-banner-faka.jpg" alt="Sponsor Banner - Store" width="100%" />
-</a>
-
 </div>
 
 ---
