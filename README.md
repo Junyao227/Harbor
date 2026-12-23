@@ -10,6 +10,7 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3%20%2B%20Vite-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white)](https://vuejs.org/)
 [![Python](https://img.shields.io/badge/Sidecar-Python%203%20%2B%20curl__cffi-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/lexiforest/curl_cffi)
 [![SQLite](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://sqlite.org/)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1E88E5?style=flat-square)](https://linux.do)
 
 Go 单二进制主服务 + Vue 3 前端 + Python 纯协议 OAuth/重登边车服务
 
@@ -281,3 +282,9 @@ python3 -m py_compile sidecar/oauth_api.py
 - 取码超时（240s）自动退号不占余额；出口遇 `403 / 429` 自动换 `sid` 重试。
 - 请勿将包含真实密钥、代理账密或账号数据的 `data/harbor.db`、`data/config.toml.json` 提交到任何公开仓库。
 - 版本规范与发布流程见 [CONTRIBUTING.md](CONTRIBUTING.md)，更新日志见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 🤝 社区与致谢
+
+- 本项目完整开源并链接认可 [**LINUX DO**](https://linux.do) 社区，欢迎前往社区交流讨论、反馈问题或提交建议。
